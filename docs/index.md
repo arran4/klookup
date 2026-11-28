@@ -13,7 +13,7 @@ For installation, source builds and contribution instructions, see the [reposito
 ## Provider development
 
 - [Shipped ECMAScript providers and Provider API v2](script-providers.md)
-- [Package installation and approval](provider-package-approval.md), [classification](provider-classification.md), [authentication](provider-authentication.md) and [diagnostics](provider-diagnostics.md).
+- [User-provided providers](user-providers.md), [package installation and approval](provider-package-approval.md), [classification](provider-classification.md), [authentication](provider-authentication.md) and [diagnostics](provider-diagnostics.md).
 - [Script lifecycle](script-provider-lifecycle.md), [HTTP transport](provider-http-transport.md) and [continuation contract](provider-continuation.md).
 - Native provider guides: [Wikipedia](wikipedia-content.md), [MangaBaka formats](mangabaka-formats.md) and [Spotify](spotify-provider.md).
 

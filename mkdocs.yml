@@ -22,6 +22,7 @@ nav:
       - Structured metadata: structured-metadata.md
   - Provider architecture:
       - Shipped scripts & API v2: script-providers.md
+      - User-provided providers: user-providers.md
       - Installing and approving packages: provider-package-approval.md
       - Provider classification: provider-classification.md
       - Preferred title languages: language-preferences.md

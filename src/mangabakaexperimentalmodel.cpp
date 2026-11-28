@@ -93,26 +93,18 @@ void MangaBakaExperimentalModel::clearSessionOverrides()
 int MangaBakaExperimentalModel::weightTierRank(const QString &weightText)
 {
     const QString lower = weightText.trimmed().toLower();
-    if (lower.isEmpty())
-        return 1;
-    if (lower == QLatin1String("defining") || lower == QLatin1String("core"))
+    if (lower == QLatin1String("core"))
+        return 5;
+    if (lower == QLatin1String("defining"))
         return 4;
-    if (lower == QLatin1String("major") || lower == QLatin1String("high"))
+    if (lower == QLatin1String("recurrent"))
         return 3;
-    if (lower == QLatin1String("moderate") || lower == QLatin1String("medium") || lower == QLatin1String("minor"))
+    if (lower == QLatin1String("incidental"))
         return 2;
-    bool ok = false;
-    const double numeric = lower.toDouble(&ok);
-    if (ok) {
-        if (numeric >= 80.0)
-            return 4;
-        if (numeric >= 60.0)
-            return 3;
-        if (numeric >= 30.0)
-            return 2;
+    if (lower == QLatin1String("unweighted"))
         return 1;
-    }
-    return 1;
+    // Unknown future values are not promoted to a known significance tier.
+    return 0;
 }
 
 void MangaBakaExperimentalModel::setPalette(const QPalette &palette)
@@ -362,18 +354,8 @@ void MangaBakaExperimentalModel::rebuildVisibleTags()
     m_hiddenLowerTierCount = 0;
     m_hiddenImpliedCount = 0;
 
-    // Determine the top 2 weight tiers among non-spoiler tags (#135)
-    QList<int> distinctNonSpoilerRanks;
-    for (const auto &tag : m_allTags) {
-        if (tag.isSpoiler)
-            continue;
-        if (!distinctNonSpoilerRanks.contains(tag.weightRank))
-            distinctNonSpoilerRanks.append(tag.weightRank);
-    }
-    std::sort(distinctNonSpoilerRanks.begin(), distinctNonSpoilerRanks.end(), std::greater<int>());
-    int minVisibleRank = 1;
-    if (distinctNonSpoilerRanks.size() > 2)
-        minVisibleRank = distinctNonSpoilerRanks.at(1); // Top 2 non-spoiler significance tiers
+    // Default significance filter is Core and Defining, even for sparse results.
+    const int minVisibleRank = weightTierRank(QStringLiteral("defining"));
 
     const QString needle = m_tagFilterText.trimmed().toLower();
     for (int i = 0; i < m_allTags.size(); ++i) {
@@ -407,7 +389,7 @@ void MangaBakaExperimentalModel::rebuildVisibleTags()
         vm.insert(QStringLiteral("name"), tag.name);
         vm.insert(QStringLiteral("displayText"), revealed ? tag.name : i18n("Spoiler — reveal"));
         vm.insert(QStringLiteral("namePath"), tag.namePath);
-        vm.insert(QStringLiteral("weightLabel"), tag.weightLabel.isEmpty() ? QStringLiteral("subtle") : tag.weightLabel);
+        vm.insert(QStringLiteral("weightLabel"), tag.weightLabel);
         vm.insert(QStringLiteral("weightRank"), tag.weightRank);
         vm.insert(QStringLiteral("isGenre"), tag.isGenre);
         vm.insert(QStringLiteral("isSpoiler"), tag.isSpoiler);

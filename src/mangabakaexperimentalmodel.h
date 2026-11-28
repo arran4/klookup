@@ -206,7 +206,7 @@ private:
         QString name;
         QString namePath;
         QString weightLabel;
-        int weightRank = 1;
+        int weightRank = 0;
         bool isGenre = false;
         bool isSpoiler = false;
         bool isExplicit = true;

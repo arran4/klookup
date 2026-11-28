@@ -538,7 +538,7 @@ ScrollView {
                         objectName: "toggleLowerTiersButton"
                         visible: mangaModel && (mangaModel.hiddenLowerTierCount > 0 || mangaModel.showLowerTagTiers)
                         text: mangaModel && mangaModel.showLowerTagTiers
-                              ? qsTr("Show top 2 tiers only")
+                              ? qsTr("Show Core and Defining only")
                               : qsTr("Show all tiers (+%1)").arg(mangaModel ? mangaModel.hiddenLowerTierCount : 0)
                         onClicked: mangaModel.showLowerTagTiers = !mangaModel.showLowerTagTiers
                     }

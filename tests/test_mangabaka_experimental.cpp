@@ -24,6 +24,7 @@
 #include <QTextBrowser>
 #include <QTimer>
 #include <QTreeWidget>
+#include <QMap>
 #include <QtTest>
 
 namespace
@@ -135,11 +136,12 @@ QByteArray richSeriesFixtureJson()
         "      {\"language\": \"ja-Latn\", \"title\": \"Hoshiakari no Caravan\", \"traits\": [\"romanized\"]}"
         "    ],"
         "    \"tags\": ["
-        "      {\"id\": 1, \"name\": \"Adventure\", \"name_path\": \"Genres > Adventure\", \"weight\": \"defining\", \"is_genre\": true, \"is_spoiler\": false, \"is_explicit\": true},"
-        "      {\"id\": 2, \"name\": \"Astronomy\", \"name_path\": \"Topics > Science > Astronomy\", \"weight\": \"major\", \"is_genre\": false, \"is_spoiler\": false, \"is_explicit\": true},"
-        "      {\"id\": 3, \"name\": \"Traveling Band\", \"name_path\": \"Themes > Traveling Band\", \"weight\": \"minor\", \"is_genre\": false, \"is_spoiler\": false, \"is_explicit\": true},"
-        "      {\"id\": 4, \"name\": \"Stargazing\", \"name_path\": \"Activities > Stargazing\", \"weight\": \"subtle\", \"is_genre\": false, \"is_spoiler\": false, \"implied_by_tag_ids\": [2]},"
-        "      {\"id\": 5, \"name\": \"Orbital Twist\", \"name_path\": \"Plot > Orbital Twist\", \"weight\": \"major\", \"is_genre\": false, \"is_spoiler\": true, \"is_explicit\": true}"
+        "      {\"id\": 1, \"name\": \"Adventure\", \"name_path\": \"Genres > Adventure\", \"weight\": \"core\", \"is_genre\": true, \"is_spoiler\": false, \"is_explicit\": true},"
+        "      {\"id\": 2, \"name\": \"Astronomy\", \"name_path\": \"Topics > Science > Astronomy\", \"weight\": \"defining\", \"is_genre\": false, \"is_spoiler\": false, \"is_explicit\": true},"
+        "      {\"id\": 3, \"name\": \"Traveling Band\", \"name_path\": \"Themes > Traveling Band\", \"weight\": \"recurrent\", \"is_genre\": false, \"is_spoiler\": false, \"is_explicit\": true},"
+        "      {\"id\": 4, \"name\": \"Stargazing\", \"name_path\": \"Activities > Stargazing\", \"weight\": \"incidental\", \"is_genre\": false, \"is_spoiler\": false, \"implied_by_tag_ids\": [2]},"
+        "      {\"id\": 5, \"name\": \"Orbital Twist\", \"name_path\": \"Plot > Orbital Twist\", \"weight\": \"defining\", \"is_genre\": false, \"is_spoiler\": true, \"is_explicit\": true},"
+        "      {\"id\": 6, \"name\": \"Unrated theme\", \"weight\": \"unweighted\", \"is_explicit\": true}"
         "    ],"
         "    \"source\": {\"anilist\": {\"id\": 112233, \"rating\": 8.6}, \"my_anime_list\": {\"id\": 445566, \"rating\": 8.4}},"
         "    \"links\": ["
@@ -182,7 +184,7 @@ private slots:
         KSharedConfig::openConfig(QStringLiteral("klookuprc"))->sync();
     }
 
-    void testCoexistenceAndDefaultDisabledPolicy()
+    void testCoexistenceAndDefaultPolicy()
     {
         ProviderMangaBaka standard;
         ProviderMangaBakaExperimental exp;
@@ -191,7 +193,15 @@ private slots:
         QVERIFY(standard.name() != exp.name());
 
         QVERIFY(ProviderDefaults::enabled(QStringLiteral("mangabaka")));
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        QVERIFY(ProviderDefaults::enabled(QStringLiteral("mangabaka_experimental")));
+#else
         QVERIFY(!ProviderDefaults::enabled(QStringLiteral("mangabaka_experimental")));
+#endif
+        KConfigGroup providerSettings(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Providers"));
+        providerSettings.writeEntry(QStringLiteral("mangabaka_experimental_Enabled"), false);
+        QVERIFY(!ProviderDefaults::enabled(providerSettings, QStringLiteral("mangabaka_experimental")));
+        providerSettings.deleteEntry(QStringLiteral("mangabaka_experimental_Enabled"));
         QVERIFY(!ProviderDefaults::reason(QStringLiteral("mangabaka_experimental")).isEmpty());
     }
 
@@ -223,10 +233,10 @@ private slots:
         QCOMPARE(model.allTitles().size(), 3);
         QVERIFY(model.hasMoreTitles());
 
-        // Top 2 non-spoiler significance tiers ("defining" & "major") shown by default -> minor + subtle hidden
-        QCOMPARE(model.totalTagCount(), 5);
-        QCOMPARE(model.hiddenLowerTierCount(), 2);
-        QCOMPARE(model.visibleTags().size(), 3); // Adventure(defining), Astronomy(major), Orbital Twist(major, spoiler)
+        // Core and Defining only; lower tiers and unweighted tags hidden by default.
+        QCOMPARE(model.totalTagCount(), 6);
+        QCOMPARE(model.hiddenLowerTierCount(), 3);
+        QCOMPARE(model.visibleTags().size(), 3); // Adventure(core), Astronomy(defining), Orbital Twist(defining, spoiler)
 
         // Spoiler masked until hover/focus/click, and hidden from filter search while masked
         bool foundMaskedSpoiler = false;
@@ -256,10 +266,21 @@ private slots:
 
         // Lower tiers & explicit/implied filtering
         model.setShowLowerTagTiers(true);
-        QCOMPARE(model.visibleTags().size(), 5);
+        QCOMPARE(model.visibleTags().size(), 6);
+        QMap<QString, int> ranks;
+        for (const auto &value : model.visibleTags()) {
+            const auto tag = value.toMap();
+            ranks.insert(tag.value(QStringLiteral("weightLabel")).toString(),
+                         tag.value(QStringLiteral("weightRank")).toInt());
+        }
+        QCOMPARE(ranks.value(QStringLiteral("core")), 5);
+        QCOMPARE(ranks.value(QStringLiteral("defining")), 4);
+        QCOMPARE(ranks.value(QStringLiteral("recurrent")), 3);
+        QCOMPARE(ranks.value(QStringLiteral("incidental")), 2);
+        QCOMPARE(ranks.value(QStringLiteral("unweighted")), 1);
         model.setShowImpliedTags(false);
         QCOMPARE(model.hiddenImpliedCount(), 1); // Stargazing was implied_by_tag_ids: [2]
-        QCOMPARE(model.visibleTags().size(), 4);
+        QCOMPARE(model.visibleTags().size(), 5);
 
         // Save per-result vs provider default vs global default (#144)
         model.saveAsProviderDefault();
@@ -270,7 +291,7 @@ private slots:
 
         // Per-result override stays local to that result unless saved
         fresh.setShowImpliedTags(true);
-        QCOMPARE(fresh.visibleTags().size(), 5);
+        QCOMPARE(fresh.visibleTags().size(), 6);
         fresh.resetPerResultOverrides();
         QVERIFY(!fresh.showImpliedTags());
 

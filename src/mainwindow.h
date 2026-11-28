@@ -107,6 +107,8 @@ private:
     bool hasVisibleKLookupWindow() const;
     void handleClipboardEvent(ClipboardPolicy::Event event);
     void dispatchPendingAutoLookup();
+    void restoreVerifiedLocalStatus(SearchProvider *provider);
+    static QString providerIdentityTokenForProvider(const SearchProvider *provider);
 
     QTabWidget *m_tabWidget;
     SearchDashboard *m_dashboard;
@@ -118,6 +120,7 @@ private:
     QHash<QString, SearchProvider *> m_fallbackProviders;
     QList<SearchProvider *> m_scriptedAdapters;
     QList<ProviderPackageStatus> m_packages;
+    QSet<QString> m_verifiedBuiltinNativeLocalIds;
     QSet<QString> m_verifiedLocalProviderIds;
     QList<ProviderPackage> m_shadowedPackages;
     QStringList m_customPackagePaths;
@@ -149,6 +152,7 @@ protected:
     virtual void readWalletPasswordAndSet(SearchProvider *provider);
 
     friend class MainWindowTest;
+    friend class ClipboardCaptureAndShortcutsTest;
 };
 
 #endif // MAINWINDOW_H

@@ -10,7 +10,9 @@
 #include <QDesktopServices>
 #include <QGuiApplication>
 #include <QImage>
+#include <QMap>
 #include <QNetworkRequest>
+#include <QSet>
 #include <QTimer>
 #include <QUrl>
 #include <algorithm>
@@ -28,12 +30,39 @@ QHash<QString, MangaBakaExperimentalModel::DisplayPreferences> &sessionPerResult
     return map;
 }
 
+bool groupHasDisplayPrefs(const KConfigGroup &group)
+{
+    if (!group.exists())
+        return false;
+    static const char *const keys[] = {
+        "ExpandAlternateTitles",
+        "MinimumTagWeight",
+        "ShowLowerTagTiers",
+        "ShowImpliedTags",
+        "RevealSpoilers",
+        "AutoLoadArtwork",
+        "CompactLayout",
+    };
+    for (const char *k : keys) {
+        if (group.hasKey(k))
+            return true;
+    }
+    return false;
+}
+
 MangaBakaExperimentalModel::DisplayPreferences readPrefsGroup(const KConfigGroup &group,
                                                             const MangaBakaExperimentalModel::DisplayPreferences &fallback)
 {
     MangaBakaExperimentalModel::DisplayPreferences prefs = fallback;
     prefs.expandAlternateTitles = group.readEntry(QStringLiteral("ExpandAlternateTitles"), fallback.expandAlternateTitles);
-    prefs.showLowerTagTiers = group.readEntry(QStringLiteral("ShowLowerTagTiers"), fallback.showLowerTagTiers);
+    if (group.hasKey(QStringLiteral("MinimumTagWeight"))) {
+        prefs.minimumTagWeight = MangaBakaExperimentalModel::normalizeMinimumWeight(
+            group.readEntry(QStringLiteral("MinimumTagWeight"), fallback.minimumTagWeight));
+    } else if (group.hasKey(QStringLiteral("ShowLowerTagTiers"))) {
+        prefs.minimumTagWeight = group.readEntry(QStringLiteral("ShowLowerTagTiers"), false)
+                                     ? QStringLiteral("all")
+                                     : QStringLiteral("defining");
+    }
     prefs.showImpliedTags = group.readEntry(QStringLiteral("ShowImpliedTags"), fallback.showImpliedTags);
     prefs.revealSpoilers = group.readEntry(QStringLiteral("RevealSpoilers"), fallback.revealSpoilers);
     prefs.autoLoadArtwork = group.readEntry(QStringLiteral("AutoLoadArtwork"), fallback.autoLoadArtwork);
@@ -44,12 +73,55 @@ MangaBakaExperimentalModel::DisplayPreferences readPrefsGroup(const KConfigGroup
 void writePrefsGroup(KConfigGroup &group, const MangaBakaExperimentalModel::DisplayPreferences &prefs)
 {
     group.writeEntry(QStringLiteral("ExpandAlternateTitles"), prefs.expandAlternateTitles);
-    group.writeEntry(QStringLiteral("ShowLowerTagTiers"), prefs.showLowerTagTiers);
+    group.writeEntry(QStringLiteral("MinimumTagWeight"),
+                     MangaBakaExperimentalModel::normalizeMinimumWeight(prefs.minimumTagWeight));
+    group.deleteEntry(QStringLiteral("ShowLowerTagTiers"));
     group.writeEntry(QStringLiteral("ShowImpliedTags"), prefs.showImpliedTags);
     group.writeEntry(QStringLiteral("RevealSpoilers"), prefs.revealSpoilers);
     group.writeEntry(QStringLiteral("AutoLoadArtwork"), prefs.autoLoadArtwork);
     group.writeEntry(QStringLiteral("CompactLayout"), prefs.compactLayout);
     group.sync();
+}
+
+MangaBakaExperimentalModel::DisplayPreferences loadEffectivePreferencesWithScope(
+    const QString &providerId,
+    MangaBakaExperimentalModel::PreferenceScope *outScope)
+{
+    MangaBakaExperimentalModel::PreferenceScope scope = MangaBakaExperimentalModel::PreferenceScope::BuiltInDefault;
+    MangaBakaExperimentalModel::DisplayPreferences prefs;
+    KSharedConfig::Ptr config = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
+    const KConfigGroup globalGroup(config, QStringLiteral("DisplayPreferences"));
+    if (groupHasDisplayPrefs(globalGroup)) {
+        prefs = readPrefsGroup(globalGroup, prefs);
+        scope = MangaBakaExperimentalModel::PreferenceScope::GlobalDefault;
+    }
+    if (!providerId.isEmpty()) {
+        const KConfigGroup provGroup(config, QStringLiteral("DisplayPreferences-") + providerId);
+        if (groupHasDisplayPrefs(provGroup)) {
+            prefs = readPrefsGroup(provGroup, prefs);
+            scope = MangaBakaExperimentalModel::PreferenceScope::ProviderDefault;
+        }
+    }
+    if (outScope)
+        *outScope = scope;
+    return prefs;
+}
+
+QString prettyWeightLabel(const QString &weightText)
+{
+    const QString trimmed = weightText.trimmed();
+    const QString lower = trimmed.toLower();
+    if (lower == QLatin1String("core"))
+        return i18n("Core");
+    if (lower == QLatin1String("defining"))
+        return i18n("Defining");
+    if (lower == QLatin1String("recurrent"))
+        return i18n("Recurrent");
+    if (lower == QLatin1String("incidental"))
+        return i18n("Incidental");
+    if (lower == QLatin1String("unweighted"))
+        return i18n("Unweighted");
+    return trimmed;
 }
 
 } // namespace
@@ -75,14 +147,7 @@ bool MangaBakaExperimentalModel::isExperimentalResult(const QString &providerId,
 
 MangaBakaExperimentalModel::DisplayPreferences MangaBakaExperimentalModel::loadEffectivePreferences(const QString &providerId)
 {
-    KSharedConfig::Ptr config = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
-    const KConfigGroup globalGroup(config, QStringLiteral("DisplayPreferences"));
-    DisplayPreferences prefs = readPrefsGroup(globalGroup, DisplayPreferences{});
-    if (!providerId.isEmpty()) {
-        const KConfigGroup provGroup(config, QStringLiteral("DisplayPreferences-") + providerId);
-        prefs = readPrefsGroup(provGroup, prefs);
-    }
-    return prefs;
+    return loadEffectivePreferencesWithScope(providerId, nullptr);
 }
 
 void MangaBakaExperimentalModel::clearSessionOverrides()
@@ -105,6 +170,25 @@ int MangaBakaExperimentalModel::weightTierRank(const QString &weightText)
         return 1;
     // Unknown future values are not promoted to a known significance tier.
     return 0;
+}
+
+QString MangaBakaExperimentalModel::normalizeMinimumWeight(const QString &weightText)
+{
+    const QString lower = weightText.trimmed().toLower();
+    if (lower == QLatin1String("core") || lower == QLatin1String("defining") ||
+        lower == QLatin1String("recurrent") || lower == QLatin1String("incidental") ||
+        lower == QLatin1String("unweighted") || lower == QLatin1String("all")) {
+        return lower;
+    }
+    return QStringLiteral("defining");
+}
+
+int MangaBakaExperimentalModel::minimumWeightThresholdRank(const QString &threshold)
+{
+    const QString norm = normalizeMinimumWeight(threshold);
+    if (norm == QLatin1String("all"))
+        return 0;
+    return weightTierRank(norm);
 }
 
 void MangaBakaExperimentalModel::setPalette(const QPalette &palette)
@@ -154,13 +238,24 @@ void MangaBakaExperimentalModel::clear()
     m_externalLinks.clear();
     m_allTitles.clear();
     m_allTags.clear();
+    m_tagIndexById.clear();
     m_visibleTags.clear();
-    m_hiddenLowerTierCount = 0;
+    m_visibleTagGroups.clear();
+    m_weightTierCounts.clear();
+    m_hiddenByWeightCount = 0;
     m_hiddenImpliedCount = 0;
+    m_totalImpliedCount = 0;
     m_spoilerTagCount = 0;
+    m_maskedSpoilerCount = 0;
+    m_hiddenMatchesBelowWeightCount = 0;
+    m_selectedTagIndex = -1;
     m_selectedTagName.clear();
     m_selectedTagPath.clear();
     m_selectedTagDescription.clear();
+    m_selectedTagMetaLine.clear();
+    m_selectedTagCategory.clear();
+    m_selectedTagIsSpoiler = false;
+    m_selectedTagIsRevealed = false;
     m_statusFeedback.clear();
     emit dataChanged();
     emit artworkChanged();
@@ -180,14 +275,19 @@ void MangaBakaExperimentalModel::setResult(const SearchResult &result,
     m_content = content;
     m_providerName = providerName.isEmpty() ? i18n("MangaBaka Experimental") : providerName;
     m_rawSources = Content::extractRawSources(result, metadata);
+    m_selectedTagIndex = -1;
     m_selectedTagName.clear();
     m_selectedTagPath.clear();
     m_selectedTagDescription.clear();
+    m_selectedTagMetaLine.clear();
+    m_selectedTagCategory.clear();
+    m_selectedTagIsSpoiler = false;
+    m_selectedTagIsRevealed = false;
     m_statusFeedback.clear();
 
     const QVariantMap payload = result.additionalData.value(QStringLiteral("mangabaka_experimental_v2")).toMap();
 
-    m_preferredTitle = result.title;
+    m_preferredTitle = !result.title.isEmpty() ? result.title : payload.value(QStringLiteral("title")).toString();
     m_originalTitle = result.additionalData.value(QStringLiteral("Original title")).toString();
     m_originalLanguage = payload.value(QStringLiteral("original_language"),
                                        result.additionalData.value(QStringLiteral("Original title language"))).toString();
@@ -282,8 +382,18 @@ void MangaBakaExperimentalModel::setResult(const SearchResult &result,
 
     // Tags hierarchy, weights, spoilers & explicit/implied (#135)
     m_allTags.clear();
+    m_tagIndexById.clear();
     m_spoilerTagCount = 0;
+    m_totalImpliedCount = 0;
+    int coreCount = 0;
+    int definingCount = 0;
+    int recurrentCount = 0;
+    int incidentalCount = 0;
+    int unweightedCount = 0;
+    int unknownCount = 0;
+
     const QVariantList rawTags = payload.value(QStringLiteral("tags")).toList();
+    QHash<int, int> preSortIndexById;
     for (const QVariant &tv : rawTags) {
         const QVariantMap tm = tv.toMap();
         const QString tagName = tm.value(QStringLiteral("name")).toString();
@@ -291,32 +401,99 @@ void MangaBakaExperimentalModel::setResult(const SearchResult &result,
             continue;
         ParsedTag pt;
         pt.id = tm.value(QStringLiteral("id")).toInt();
+        pt.parentId = tm.value(QStringLiteral("parent_id")).toInt();
+        pt.level = tm.value(QStringLiteral("level")).toInt();
+        pt.seriesCount = tm.value(QStringLiteral("series_count")).toInt();
         pt.name = tagName;
-        pt.namePath = tm.value(QStringLiteral("name_path")).toString();
-        pt.weightLabel = tm.value(QStringLiteral("weight")).toString();
+        pt.namePath = tm.value(QStringLiteral("name_path")).toString().trimmed();
+        pt.weightLabel = tm.value(QStringLiteral("weight")).toString().trimmed();
         pt.weightRank = weightTierRank(pt.weightLabel);
         pt.isGenre = tm.value(QStringLiteral("is_genre")).toBool();
         pt.isSpoiler = tm.value(QStringLiteral("is_spoiler")).toBool();
-        pt.isExplicit = tm.value(QStringLiteral("is_explicit"), true).toBool();
-        const QStringList implied = tm.value(QStringLiteral("implied_by_tag_ids")).toStringList();
-        if (!implied.isEmpty()) {
-            pt.impliedByText = implied.join(QStringLiteral(", "));
-            if (!tm.contains(QStringLiteral("is_explicit")))
-                pt.isExplicit = false;
-        }
-        pt.contentRating = tm.value(QStringLiteral("content_rating")).toString();
-        pt.description = tm.value(QStringLiteral("description")).toString();
+        pt.impliedByIds = tm.value(QStringLiteral("implied_by_tag_ids")).toStringList();
+        pt.isExplicit = tm.contains(QStringLiteral("is_explicit"))
+                            ? tm.value(QStringLiteral("is_explicit")).toBool()
+                            : pt.impliedByIds.isEmpty();
+        pt.contentRating = tm.value(QStringLiteral("content_rating")).toString().trimmed();
+        pt.description = tm.value(QStringLiteral("description")).toString().trimmed();
+
         if (pt.isSpoiler)
             ++m_spoilerTagCount;
+        if (!pt.isExplicit)
+            ++m_totalImpliedCount;
+        switch (pt.weightRank) {
+        case 5: ++coreCount; break;
+        case 4: ++definingCount; break;
+        case 3: ++recurrentCount; break;
+        case 2: ++incidentalCount; break;
+        case 1: ++unweightedCount; break;
+        default: ++unknownCount; break;
+        }
+        if (pt.id > 0 && !preSortIndexById.contains(pt.id))
+            preSortIndexById.insert(pt.id, m_allTags.size());
         m_allTags.append(pt);
     }
+
+    // Reconstruct missing name_path via parent_id with cycle/depth guards, then derive rootCategory & subPath
+    for (int i = 0; i < m_allTags.size(); ++i) {
+        auto &pt = m_allTags[i];
+        if (pt.namePath.isEmpty() && pt.parentId > 0) {
+            QStringList reconstructed;
+            QSet<int> visited;
+            int currentIdx = i;
+            while (currentIdx >= 0 && visited.size() < 12) {
+                const auto &node = m_allTags.at(currentIdx);
+                if (node.id > 0) {
+                    if (visited.contains(node.id))
+                        break;
+                    visited.insert(node.id);
+                }
+                if (!node.name.isEmpty())
+                    reconstructed.prepend(node.name);
+                if (node.parentId <= 0 || !preSortIndexById.contains(node.parentId))
+                    break;
+                currentIdx = preSortIndexById.value(node.parentId);
+            }
+            if (reconstructed.size() > 1)
+                pt.namePath = reconstructed.join(QStringLiteral(" > "));
+        }
+        QStringList parts = pt.namePath.split(QStringLiteral(" > "), Qt::SkipEmptyParts);
+        if (!parts.isEmpty()) {
+            pt.rootCategory = parts.takeFirst().trimmed();
+            if (!parts.isEmpty() && parts.last().compare(pt.name, Qt::CaseInsensitive) == 0)
+                parts.removeLast();
+            pt.subPath = parts.join(QStringLiteral(" › "));
+        } else {
+            pt.rootCategory = i18n("Other");
+        }
+    }
+
+    m_weightTierCounts = QVariantMap{
+        {QStringLiteral("core"), coreCount},
+        {QStringLiteral("defining"), definingCount},
+        {QStringLiteral("recurrent"), recurrentCount},
+        {QStringLiteral("incidental"), incidentalCount},
+        {QStringLiteral("unweighted"), unweightedCount},
+        {QStringLiteral("unknown"), unknownCount},
+    };
+
     std::stable_sort(m_allTags.begin(), m_allTags.end(), [](const ParsedTag &a, const ParsedTag &b) {
         if (a.weightRank != b.weightRank)
             return a.weightRank > b.weightRank;
         if (a.isGenre != b.isGenre)
             return a.isGenre && !b.isGenre;
-        return a.isExplicit && !b.isExplicit;
+        if (a.isExplicit != b.isExplicit)
+            return a.isExplicit && !b.isExplicit;
+        return QString::compare(a.name, b.name, Qt::CaseInsensitive) < 0;
     });
+
+    for (int i = 0; i < m_allTags.size(); ++i) {
+        if (m_allTags.at(i).id > 0 && !m_tagIndexById.contains(m_allTags.at(i).id))
+            m_tagIndexById.insert(m_allTags.at(i).id, i);
+    }
+
+    if (m_preferredTitle.isEmpty() && !m_allTitles.isEmpty())
+        m_preferredTitle = m_allTitles.first().toMap().value(QStringLiteral("title")).toString();
 
     // Cover artwork URL (#146): never automatically fetched unless user explicitly opted in
     const QUrl safeCover = Metadata::safeWebUrl(payload.value(QStringLiteral("cover_url")).toString());
@@ -330,10 +507,9 @@ void MangaBakaExperimentalModel::setResult(const SearchResult &result,
     const auto &overrides = sessionPerResultPrefs();
     if (!resultKey.isEmpty() && overrides.contains(resultKey)) {
         m_prefs = overrides.value(resultKey);
-        m_hasPerResultOverride = true;
+        m_preferenceScope = PreferenceScope::PerResultOverride;
     } else {
-        m_prefs = loadEffectivePreferences(QStringLiteral("mangabaka_experimental"));
-        m_hasPerResultOverride = false;
+        m_prefs = loadEffectivePreferencesWithScope(QStringLiteral("mangabaka_experimental"), &m_preferenceScope);
     }
     updatePreferenceScopeNote();
     rebuildVisibleTags();
@@ -348,16 +524,40 @@ void MangaBakaExperimentalModel::setResult(const SearchResult &result,
         loadArtwork();
 }
 
+QString MangaBakaExperimentalModel::resolveImpliedByText(const ParsedTag &tag) const
+{
+    if (tag.impliedByIds.isEmpty())
+        return {};
+    QStringList resolved;
+    for (const QString &rawId : tag.impliedByIds) {
+        bool ok = false;
+        const int idNum = rawId.toInt(&ok);
+        if (ok && m_tagIndexById.contains(idNum)) {
+            const ParsedTag &implier = m_allTags.at(m_tagIndexById.value(idNum));
+            const bool implierRevealed = !implier.isSpoiler || m_prefs.revealSpoilers || implier.userRevealed || implier.peekRevealed;
+            resolved.append(implierRevealed ? implier.name : i18n("a hidden spoiler tag"));
+        } else {
+            resolved.append(QStringLiteral("#") + rawId);
+        }
+    }
+    return resolved.join(QStringLiteral(", "));
+}
+
 void MangaBakaExperimentalModel::rebuildVisibleTags()
 {
     m_visibleTags.clear();
-    m_hiddenLowerTierCount = 0;
+    m_visibleTagGroups.clear();
+    m_hiddenByWeightCount = 0;
     m_hiddenImpliedCount = 0;
+    m_maskedSpoilerCount = 0;
+    m_hiddenMatchesBelowWeightCount = 0;
 
-    // Default significance filter is Core and Defining, even for sparse results.
-    const int minVisibleRank = weightTierRank(QStringLiteral("defining"));
-
+    const int minVisibleRank = minimumWeightThresholdRank(m_prefs.minimumTagWeight);
     const QString needle = m_tagFilterText.trimmed().toLower();
+
+    QVariantList genreItems;
+    QMap<QString, QVariantList> categoryItems;
+
     for (int i = 0; i < m_allTags.size(); ++i) {
         const auto &tag = m_allTags.at(i);
         if (m_tagFilterMode == QLatin1String("genres") && !tag.isGenre)
@@ -365,40 +565,117 @@ void MangaBakaExperimentalModel::rebuildVisibleTags()
         if (m_tagFilterMode == QLatin1String("explicit") && !tag.isExplicit)
             continue;
         if (!tag.isExplicit && !m_prefs.showImpliedTags) {
-            ++m_hiddenImpliedCount;
-            continue;
-        }
-        if (!m_prefs.showLowerTagTiers && tag.weightRank < minVisibleRank && needle.isEmpty()) {
-            ++m_hiddenLowerTierCount;
+            if (tag.weightRank >= minVisibleRank)
+                ++m_hiddenImpliedCount;
             continue;
         }
 
         const bool revealed = !tag.isSpoiler || m_prefs.revealSpoilers || tag.userRevealed || tag.peekRevealed;
+        const bool matchesNeedle = needle.isEmpty() ||
+                                   (revealed && (tag.name.toLower().contains(needle) ||
+                                                 tag.namePath.toLower().contains(needle) ||
+                                                 tag.rootCategory.toLower().contains(needle) ||
+                                                 tag.description.toLower().contains(needle)));
+
+        if (tag.weightRank < minVisibleRank) {
+            ++m_hiddenByWeightCount;
+            if (!needle.isEmpty() && matchesNeedle)
+                ++m_hiddenMatchesBelowWeightCount;
+            continue;
+        }
+
         if (!needle.isEmpty()) {
-            // Do not leak hidden spoiler tag names via filter search until revealed!
-            if (!revealed)
-                continue;
-            const bool matches = tag.name.toLower().contains(needle) || tag.namePath.toLower().contains(needle);
-            if (!matches)
+            // Do not leak masked spoiler tag names, paths, or descriptions via filter search!
+            if (!revealed || !matchesNeedle)
                 continue;
         }
+
+        if (tag.isSpoiler && !revealed)
+            ++m_maskedSpoilerCount;
+
+        const QString groupCategory = tag.isGenre ? i18n("Genres") : tag.rootCategory;
+        const QString impliedNames = revealed ? resolveImpliedByText(tag) : QString();
+        const bool advisory = revealed && !tag.contentRating.isEmpty() && tag.contentRating != QLatin1String("safe");
 
         QVariantMap vm;
         vm.insert(QStringLiteral("index"), i);
         vm.insert(QStringLiteral("id"), tag.id);
-        vm.insert(QStringLiteral("name"), tag.name);
+        vm.insert(QStringLiteral("name"), revealed ? tag.name : QString());
         vm.insert(QStringLiteral("displayText"), revealed ? tag.name : i18n("Spoiler — reveal"));
-        vm.insert(QStringLiteral("namePath"), tag.namePath);
+        vm.insert(QStringLiteral("rootCategory"), groupCategory);
+        vm.insert(QStringLiteral("subPath"), revealed ? tag.subPath : QString());
+        vm.insert(QStringLiteral("namePath"), revealed ? tag.namePath : QString());
         vm.insert(QStringLiteral("weightLabel"), tag.weightLabel);
+        vm.insert(QStringLiteral("weightDisplay"), prettyWeightLabel(tag.weightLabel));
         vm.insert(QStringLiteral("weightRank"), tag.weightRank);
         vm.insert(QStringLiteral("isGenre"), tag.isGenre);
         vm.insert(QStringLiteral("isSpoiler"), tag.isSpoiler);
         vm.insert(QStringLiteral("isRevealed"), revealed);
         vm.insert(QStringLiteral("isExplicit"), tag.isExplicit);
-        vm.insert(QStringLiteral("impliedByText"), tag.impliedByText);
-        vm.insert(QStringLiteral("description"), tag.description);
+        vm.insert(QStringLiteral("impliedByText"), impliedNames);
+        vm.insert(QStringLiteral("contentRating"), revealed ? tag.contentRating : QString());
+        vm.insert(QStringLiteral("isContentAdvisory"), advisory);
+        vm.insert(QStringLiteral("description"), revealed ? tag.description : QString());
+        vm.insert(QStringLiteral("level"), tag.level);
+        vm.insert(QStringLiteral("seriesCount"), tag.seriesCount);
         m_visibleTags.append(vm);
+
+        if (tag.isGenre)
+            genreItems.append(vm);
+        else
+            categoryItems[groupCategory].append(vm);
     }
+
+    auto sortGroupTags = [](QVariantList &list) {
+        std::stable_sort(list.begin(), list.end(), [](const QVariant &va, const QVariant &vb) {
+            const QVariantMap a = va.toMap();
+            const QVariantMap b = vb.toMap();
+            const int ra = a.value(QStringLiteral("weightRank")).toInt();
+            const int rb = b.value(QStringLiteral("weightRank")).toInt();
+            if (ra != rb)
+                return ra > rb;
+            const bool ea = a.value(QStringLiteral("isExplicit")).toBool();
+            const bool eb = b.value(QStringLiteral("isExplicit")).toBool();
+            if (ea != eb)
+                return ea && !eb;
+            return QString::compare(a.value(QStringLiteral("displayText")).toString(),
+                                    b.value(QStringLiteral("displayText")).toString(),
+                                    Qt::CaseInsensitive) < 0;
+        });
+    };
+
+    if (!genreItems.isEmpty()) {
+        sortGroupTags(genreItems);
+        m_visibleTagGroups.append(QVariantMap{
+            {QStringLiteral("category"), i18n("Genres")},
+            {QStringLiteral("isGenres"), true},
+            {QStringLiteral("count"), genreItems.size()},
+            {QStringLiteral("tags"), genreItems},
+        });
+    }
+
+    QStringList categories = categoryItems.keys();
+    const QString otherLabel = i18n("Other");
+    std::sort(categories.begin(), categories.end(), [&otherLabel](const QString &a, const QString &b) {
+        const bool aOther = (a == otherLabel);
+        const bool bOther = (b == otherLabel);
+        if (aOther != bOther)
+            return !aOther;
+        return QString::compare(a, b, Qt::CaseInsensitive) < 0;
+    });
+    for (const QString &cat : categories) {
+        QVariantList list = categoryItems.value(cat);
+        sortGroupTags(list);
+        m_visibleTagGroups.append(QVariantMap{
+            {QStringLiteral("category"), cat},
+            {QStringLiteral("isGenres"), false},
+            {QStringLiteral("count"), list.size()},
+            {QStringLiteral("tags"), list},
+        });
+    }
+
+    if (m_selectedTagIndex >= 0)
+        updateSelectedTagDetails();
 
     emit tagsChanged();
 }
@@ -425,28 +702,89 @@ void MangaBakaExperimentalModel::peekSpoilerTag(int index, bool active)
     rebuildVisibleTags();
 }
 
-void MangaBakaExperimentalModel::selectTag(int index)
+void MangaBakaExperimentalModel::updateSelectedTagDetails()
 {
-    if (index < 0 || index >= m_allTags.size())
+    if (m_selectedTagIndex < 0 || m_selectedTagIndex >= m_allTags.size()) {
+        m_selectedTagIndex = -1;
+        m_selectedTagName.clear();
+        m_selectedTagPath.clear();
+        m_selectedTagDescription.clear();
+        m_selectedTagMetaLine.clear();
+        m_selectedTagCategory.clear();
+        m_selectedTagIsSpoiler = false;
+        m_selectedTagIsRevealed = false;
+        emit tagSelectionChanged();
         return;
-    const auto &tag = m_allTags.at(index);
+    }
+
+    const auto &tag = m_allTags.at(m_selectedTagIndex);
     const bool revealed = !tag.isSpoiler || m_prefs.revealSpoilers || tag.userRevealed || tag.peekRevealed;
+    m_selectedTagIsSpoiler = tag.isSpoiler;
+    m_selectedTagIsRevealed = revealed;
+
     if (!revealed) {
         m_selectedTagName = i18n("Hidden spoiler tag");
         m_selectedTagPath.clear();
-        m_selectedTagDescription = i18n("Reveal this spoiler tag by clicking or pressing Space to inspect its taxonomy path.");
+        m_selectedTagMetaLine.clear();
+        m_selectedTagCategory.clear();
+        m_selectedTagDescription = i18n("Click the tag or press Space/Enter to reveal this spoiler tag.");
     } else {
         m_selectedTagName = tag.name;
         m_selectedTagPath = tag.namePath;
-        QStringList details;
-        if (!tag.weightLabel.isEmpty())
-            details.append(i18n("Significance: %1", tag.weightLabel));
-        details.append(tag.isExplicit ? i18n("Assigned explicitly") : i18n("Implied tag%1", tag.impliedByText.isEmpty() ? QString() : QStringLiteral(" (by %1)").arg(tag.impliedByText)));
-        if (!tag.description.isEmpty())
-            details.append(tag.description);
-        m_selectedTagDescription = details.join(QStringLiteral(" · "));
+        m_selectedTagCategory = tag.isGenre ? i18n("Genres") : tag.rootCategory;
+        QStringList meta;
+        const QString wLabel = prettyWeightLabel(tag.weightLabel);
+        if (!wLabel.isEmpty())
+            meta.append(i18n("Significance: %1", wLabel));
+        if (tag.isGenre)
+            meta.append(i18n("Genre"));
+        const QString impliedNames = resolveImpliedByText(tag);
+        meta.append(tag.isExplicit
+                        ? i18n("Explicitly assigned")
+                        : (impliedNames.isEmpty() ? i18n("Implied tag") : i18n("Implied by %1", impliedNames)));
+        if (tag.level > 0)
+            meta.append(i18n("Tree level %1", tag.level));
+        if (tag.seriesCount > 0)
+            meta.append(i18n("%1 series", tag.seriesCount));
+        if (!tag.contentRating.isEmpty() && tag.contentRating != QLatin1String("safe"))
+            meta.append(i18n("Content rating: %1", tag.contentRating));
+        m_selectedTagMetaLine = meta.join(QStringLiteral(" · "));
+        m_selectedTagDescription = !tag.description.isEmpty()
+                                       ? tag.description
+                                       : i18n("No tag description provided by MangaBaka.");
     }
     emit tagSelectionChanged();
+}
+
+void MangaBakaExperimentalModel::selectTag(int index)
+{
+    if (index < 0 || index >= m_allTags.size()) {
+        clearSelectedTag();
+        return;
+    }
+    m_selectedTagIndex = index;
+    updateSelectedTagDetails();
+}
+
+void MangaBakaExperimentalModel::clearSelectedTag()
+{
+    if (m_selectedTagIndex < 0 && m_selectedTagName.isEmpty())
+        return;
+    m_selectedTagIndex = -1;
+    updateSelectedTagDetails();
+}
+
+void MangaBakaExperimentalModel::filterByCategory(const QString &category)
+{
+    const QString trimmed = category.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    if (trimmed.compare(i18n("Genres"), Qt::CaseInsensitive) == 0) {
+        setTagFilterMode(QStringLiteral("genres"));
+        return;
+    }
+    setTagFilterMode(QStringLiteral("all"));
+    setTagFilterText(trimmed);
 }
 
 void MangaBakaExperimentalModel::abortArtworkReply()
@@ -464,9 +802,9 @@ void MangaBakaExperimentalModel::loadArtwork()
     if (m_coverUrl.isEmpty() || !m_nam)
         return;
     const QUrl url = Metadata::safeWebUrl(m_coverUrl);
-    if (url.isEmpty()) {
+    if (url.isEmpty() || url.scheme() != QLatin1String("https")) {
         m_artworkState = QStringLiteral("error");
-        m_artworkError = i18n("Blocked unsafe cover URL.");
+        m_artworkError = i18n("Blocked non-HTTPS or unsafe cover URL.");
         emit artworkChanged();
         return;
     }
@@ -502,6 +840,22 @@ void MangaBakaExperimentalModel::loadArtwork()
         if (reply->error() != QNetworkReply::NoError || status >= 400) {
             m_artworkState = QStringLiteral("error");
             m_artworkError = reply->errorString().isEmpty() ? i18n("Artwork request failed (HTTP %1).", status) : reply->errorString();
+            reply->deleteLater();
+            emit artworkChanged();
+            return;
+        }
+        if (reply->url().isValid() && reply->url().scheme() != QLatin1String("https")) {
+            m_artworkState = QStringLiteral("error");
+            m_artworkError = i18n("Blocked non-HTTPS artwork redirect.");
+            reply->deleteLater();
+            emit artworkChanged();
+            return;
+        }
+        const QString contentType =
+            reply->header(QNetworkRequest::ContentTypeHeader).toString().section(QLatin1Char(';'), 0, 0).trimmed().toLower();
+        if (!contentType.isEmpty() && (!contentType.startsWith(QLatin1String("image/")) || contentType.contains(QLatin1String("svg")))) {
+            m_artworkState = QStringLiteral("error");
+            m_artworkError = i18n("Blocked unsupported artwork MIME type: %1", contentType);
             reply->deleteLater();
             emit artworkChanged();
             return;
@@ -579,16 +933,27 @@ void MangaBakaExperimentalModel::applyPerResultOverride()
 {
     if (!m_result.id.isEmpty())
         sessionPerResultPrefs().insert(m_result.id, m_prefs);
-    m_hasPerResultOverride = true;
+    m_preferenceScope = PreferenceScope::PerResultOverride;
     updatePreferenceScopeNote();
     emit preferencesChanged();
 }
 
 void MangaBakaExperimentalModel::updatePreferenceScopeNote()
 {
-    m_preferenceScopeNote = m_hasPerResultOverride
-                                ? i18n("Scope: This result (session override)")
-                                : i18n("Scope: Provider / global default");
+    switch (m_preferenceScope) {
+    case PreferenceScope::PerResultOverride:
+        m_preferenceScopeNote = i18n("Scope: This result (temporary override)");
+        break;
+    case PreferenceScope::ProviderDefault:
+        m_preferenceScopeNote = i18n("Scope: Saved MangaBaka Experimental default");
+        break;
+    case PreferenceScope::GlobalDefault:
+        m_preferenceScopeNote = i18n("Scope: Saved global default");
+        break;
+    case PreferenceScope::BuiltInDefault:
+        m_preferenceScopeNote = i18n("Scope: Built-in defaults");
+        break;
+    }
 }
 
 void MangaBakaExperimentalModel::setExpandAlternateTitles(bool value)
@@ -599,13 +964,19 @@ void MangaBakaExperimentalModel::setExpandAlternateTitles(bool value)
     applyPerResultOverride();
 }
 
-void MangaBakaExperimentalModel::setShowLowerTagTiers(bool value)
+void MangaBakaExperimentalModel::setMinimumTagWeight(const QString &value)
 {
-    if (m_prefs.showLowerTagTiers == value)
+    const QString normalized = normalizeMinimumWeight(value);
+    if (m_prefs.minimumTagWeight == normalized)
         return;
-    m_prefs.showLowerTagTiers = value;
+    m_prefs.minimumTagWeight = normalized;
     applyPerResultOverride();
     rebuildVisibleTags();
+}
+
+void MangaBakaExperimentalModel::setShowLowerTagTiers(bool value)
+{
+    setMinimumTagWeight(value ? QStringLiteral("all") : QStringLiteral("defining"));
 }
 
 void MangaBakaExperimentalModel::setShowImpliedTags(bool value)
@@ -668,7 +1039,7 @@ void MangaBakaExperimentalModel::saveAsProviderDefault()
     writePrefsGroup(group, m_prefs);
     if (!m_result.id.isEmpty())
         sessionPerResultPrefs().remove(m_result.id);
-    m_hasPerResultOverride = false;
+    m_preferenceScope = PreferenceScope::ProviderDefault;
     updatePreferenceScopeNote();
     m_statusFeedback = i18n("Saved as MangaBaka Experimental default.");
     emit preferencesChanged();
@@ -682,9 +1053,24 @@ void MangaBakaExperimentalModel::saveAsGlobalDefault()
     writePrefsGroup(group, m_prefs);
     if (!m_result.id.isEmpty())
         sessionPerResultPrefs().remove(m_result.id);
-    m_hasPerResultOverride = false;
+    m_preferenceScope = PreferenceScope::GlobalDefault;
     updatePreferenceScopeNote();
     m_statusFeedback = i18n("Saved as global display default.");
+    emit preferencesChanged();
+    emit feedbackChanged();
+}
+
+void MangaBakaExperimentalModel::clearProviderDefault()
+{
+    KSharedConfig::Ptr config = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
+    config->deleteGroup(QStringLiteral("DisplayPreferences-mangabaka_experimental"));
+    config->sync();
+    if (!m_result.id.isEmpty())
+        sessionPerResultPrefs().remove(m_result.id);
+    m_prefs = loadEffectivePreferencesWithScope(QStringLiteral("mangabaka_experimental"), &m_preferenceScope);
+    updatePreferenceScopeNote();
+    m_statusFeedback = i18n("Cleared saved MangaBaka Experimental default.");
+    rebuildVisibleTags();
     emit preferencesChanged();
     emit feedbackChanged();
 }
@@ -693,8 +1079,7 @@ void MangaBakaExperimentalModel::resetPerResultOverrides()
 {
     if (!m_result.id.isEmpty())
         sessionPerResultPrefs().remove(m_result.id);
-    m_prefs = loadEffectivePreferences(QStringLiteral("mangabaka_experimental"));
-    m_hasPerResultOverride = false;
+    m_prefs = loadEffectivePreferencesWithScope(QStringLiteral("mangabaka_experimental"), &m_preferenceScope);
     updatePreferenceScopeNote();
     m_statusFeedback = i18n("Reverted to provider/global defaults.");
     rebuildVisibleTags();
@@ -720,11 +1105,27 @@ QString MangaBakaExperimentalModel::renderFallbackHtml() const
         html += QStringLiteral("<p><b>%1</b></p>").arg(facts.join(QStringLiteral(" · ")));
     if (!m_synopsis.isEmpty())
         html += QStringLiteral("<p>%1</p>").arg(m_synopsis.toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br/>")));
-    if (!m_visibleTags.isEmpty()) {
-        QStringList tagLabels;
-        for (const QVariant &v : m_visibleTags)
-            tagLabels.append(v.toMap().value(QStringLiteral("displayText")).toString().toHtmlEscaped());
-        html += QStringLiteral("<p><b>Tags:</b> %1</p>").arg(tagLabels.join(QStringLiteral(", ")));
+    if (!m_visibleTagGroups.isEmpty()) {
+        for (const QVariant &gv : m_visibleTagGroups) {
+            const QVariantMap gm = gv.toMap();
+            const QString cat = gm.value(QStringLiteral("category")).toString();
+            const QVariantList tags = gm.value(QStringLiteral("tags")).toList();
+            QStringList tagLabels;
+            for (const QVariant &tv : tags) {
+                const QVariantMap tm = tv.toMap();
+                QString label = tm.value(QStringLiteral("displayText")).toString().toHtmlEscaped();
+                if (tm.value(QStringLiteral("isRevealed")).toBool()) {
+                    const QString subPath = tm.value(QStringLiteral("subPath")).toString();
+                    if (!subPath.isEmpty())
+                        label = subPath.toHtmlEscaped() + QStringLiteral(" › ") + label;
+                    const QString w = tm.value(QStringLiteral("weightDisplay")).toString();
+                    if (!w.isEmpty())
+                        label += QStringLiteral(" [%1]").arg(w.toHtmlEscaped());
+                }
+                tagLabels.append(label);
+            }
+            html += QStringLiteral("<p><b>%1:</b> %2</p>").arg(cat.toHtmlEscaped(), tagLabels.join(QStringLiteral(", ")));
+        }
     }
     html += QStringLiteral("</body></html>");
     return html;

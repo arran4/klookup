@@ -147,6 +147,10 @@ QVariantMap sanitizeSeriesPayload(const QJsonObject &obj)
             }
             tm.insert(QStringLiteral("implied_by_tag_ids"), impliedIds);
         }
+        if (t.value(QStringLiteral("level")).isDouble())
+            tm.insert(QStringLiteral("level"), t.value(QStringLiteral("level")).toInt());
+        if (t.value(QStringLiteral("series_count")).isDouble())
+            tm.insert(QStringLiteral("series_count"), t.value(QStringLiteral("series_count")).toInt());
         if (t.value(QStringLiteral("content_rating")).isString())
             tm.insert(QStringLiteral("content_rating"), t.value(QStringLiteral("content_rating")).toString());
         if (t.value(QStringLiteral("description")).isString())
@@ -169,6 +173,8 @@ QVariantMap sanitizeSeriesPayload(const QJsonObject &obj)
                 sm.insert(QStringLiteral("id"), scalar(src.value(QStringLiteral("id"))));
             if (!scalar(src.value(QStringLiteral("rating"))).isEmpty())
                 sm.insert(QStringLiteral("rating"), scalar(src.value(QStringLiteral("rating"))));
+            if (src.value(QStringLiteral("rating_normalized")).isDouble())
+                sm.insert(QStringLiteral("rating_normalized"), src.value(QStringLiteral("rating_normalized")).toInt());
             sourceList.append(sm);
         }
         if (!sourceList.isEmpty())
@@ -186,6 +192,8 @@ QVariantMap sanitizeSeriesPayload(const QJsonObject &obj)
                   l.value(QStringLiteral("name_display")).toString(l.value(QStringLiteral("name")).toString(safe.host())));
         lm.insert(QStringLiteral("url"), safe.toString());
         lm.insert(QStringLiteral("type"), l.value(QStringLiteral("type")).toString());
+        if (l.value(QStringLiteral("language")).isString())
+            lm.insert(QStringLiteral("language"), l.value(QStringLiteral("language")).toString());
         linkList.append(lm);
     }
     if (!linkList.isEmpty())
@@ -203,7 +211,7 @@ QVariantMap sanitizeSeriesPayload(const QJsonObject &obj)
 } // namespace
 
 ProviderMangaBakaExperimental::ProviderMangaBakaExperimental(QObject *parent)
-    : ProviderMangaBaka(parent)
+    : ProviderMangaBaka(QStringLiteral("Provider-mangabaka_experimental"), parent)
 {
 }
 

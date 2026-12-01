@@ -8,6 +8,7 @@
 #include <KSharedConfig>
 #include <QCheckBox>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QGroupBox>
 #include <QJsonArray>
@@ -16,7 +17,9 @@
 #include <QLabel>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
@@ -26,9 +29,15 @@
 namespace
 {
 
-constexpr int kCacheTtlSeconds = 60;
+constexpr qint64 kCacheTtlMs = 60000;
 constexpr int kMaxSearchEntries = 32;
 constexpr int kMaxDetailEntries = 64;
+
+QString cacheKeyHash(const QString &kindPrefix, const QString &rawKey)
+{
+    return QString::fromLatin1(
+        QCryptographicHash::hash((kindPrefix + QLatin1Char(':') + rawKey).toUtf8(), QCryptographicHash::Sha256).toHex());
+}
 
 // Process-wide in-memory cache attached to QCoreApplication so separate plugins
 // (`mangabaka` and `mangabaka_experimental`) share identical query/detail fetches
@@ -55,17 +64,49 @@ QMutex &cacheAccessMutex()
     return mutex;
 }
 
-bool tryReadCachedJson(const QString &kindPrefix, const QString &key, QJsonObject *out)
+qint64 effectiveTtlMs(QObject *cacheObj)
+{
+    if (!cacheObj)
+        return kCacheTtlMs;
+    const QVariant val = cacheObj->property("_mb_ttl_ms");
+    if (!val.isValid() || val.isNull())
+        return kCacheTtlMs;
+    return qMax<qint64>(0, val.toLongLong());
+}
+
+QNetworkAccessManager *sharedNetworkAccessManager(QObject *cacheObj)
+{
+    if (!cacheObj)
+        return nullptr;
+    auto *nam = cacheObj->findChild<QNetworkAccessManager *>(QStringLiteral("_mb_shared_nam"), Qt::FindDirectChildrenOnly);
+    if (!nam) {
+        nam = new QNetworkAccessManager(cacheObj);
+        nam->setObjectName(QStringLiteral("_mb_shared_nam"));
+    }
+    return nam;
+}
+
+bool tryReadCachedJson(const QString &kindPrefix, const QString &rawKey, QJsonObject *out)
 {
     QMutexLocker locker(&cacheAccessMutex());
     QObject *cacheObj = sharedCacheObject();
     if (!cacheObj)
         return false;
-    const QByteArray propName = (kindPrefix + QLatin1Char('_') + key).toUtf8();
-    const QByteArray tsPropName = (kindPrefix + QStringLiteral("_ts_") + key).toUtf8();
+    const QString keyHash = cacheKeyHash(kindPrefix, rawKey);
+    const QByteArray propName = (kindPrefix + QLatin1Char('_') + keyHash).toUtf8();
+    const QByteArray tsPropName = (kindPrefix + QStringLiteral("_ts_") + keyHash).toUtf8();
     const qint64 storedAt = cacheObj->property(tsPropName.constData()).toLongLong();
-    if (storedAt <= 0 || QDateTime::currentSecsSinceEpoch() - storedAt > kCacheTtlSeconds)
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 ttlMs = effectiveTtlMs(cacheObj);
+    if (storedAt <= 0 || (now - storedAt) > ttlMs) {
+        cacheObj->setProperty(propName.constData(), QVariant());
+        cacheObj->setProperty(tsPropName.constData(), QVariant());
+        const QByteArray orderProp = (kindPrefix + QStringLiteral("_order")).toUtf8();
+        QStringList order = cacheObj->property(orderProp.constData()).toStringList();
+        if (order.removeAll(keyHash) > 0)
+            cacheObj->setProperty(orderProp.constData(), order);
         return false;
+    }
     const QByteArray bytes = cacheObj->property(propName.constData()).toByteArray();
     if (bytes.isEmpty())
         return false;
@@ -76,27 +117,148 @@ bool tryReadCachedJson(const QString &kindPrefix, const QString &key, QJsonObjec
     return true;
 }
 
-void writeCachedJson(const QString &kindPrefix, const QString &key, const QJsonObject &obj, int maxEntries)
+void writeCachedJson(const QString &kindPrefix, const QString &rawKey, const QJsonObject &obj, int maxEntries)
 {
     QMutexLocker locker(&cacheAccessMutex());
     QObject *cacheObj = sharedCacheObject();
     if (!cacheObj)
         return;
 
-    const QString orderProp = kindPrefix + QStringLiteral("_order");
-    QStringList order = cacheObj->property(orderProp.toUtf8().constData()).toStringList();
-    order.removeAll(key);
-    order.append(key);
+    const QString keyHash = cacheKeyHash(kindPrefix, rawKey);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 ttlMs = effectiveTtlMs(cacheObj);
+    const QByteArray orderProp = (kindPrefix + QStringLiteral("_order")).toUtf8();
+    const QStringList rawOrder = cacheObj->property(orderProp.constData()).toStringList();
+    QStringList order;
+    order.reserve(rawOrder.size() + 1);
+    for (const QString &entryHash : rawOrder) {
+        if (entryHash == keyHash)
+            continue;
+        const QByteArray tsProp = (kindPrefix + QStringLiteral("_ts_") + entryHash).toUtf8();
+        const qint64 ts = cacheObj->property(tsProp.constData()).toLongLong();
+        if (ts <= 0 || (now - ts) > ttlMs) {
+            cacheObj->setProperty((kindPrefix + QLatin1Char('_') + entryHash).toUtf8().constData(), QVariant());
+            cacheObj->setProperty(tsProp.constData(), QVariant());
+            continue;
+        }
+        order.append(entryHash);
+    }
+    order.append(keyHash);
     while (order.size() > maxEntries) {
         const QString evicted = order.takeFirst();
         cacheObj->setProperty((kindPrefix + QLatin1Char('_') + evicted).toUtf8().constData(), QVariant());
         cacheObj->setProperty((kindPrefix + QStringLiteral("_ts_") + evicted).toUtf8().constData(), QVariant());
     }
-    cacheObj->setProperty(orderProp.toUtf8().constData(), order);
-    cacheObj->setProperty((kindPrefix + QLatin1Char('_') + key).toUtf8().constData(),
+    cacheObj->setProperty(orderProp.constData(), order);
+    cacheObj->setProperty((kindPrefix + QLatin1Char('_') + keyHash).toUtf8().constData(),
                           QJsonDocument(obj).toJson(QJsonDocument::Compact));
-    cacheObj->setProperty((kindPrefix + QStringLiteral("_ts_") + key).toUtf8().constData(),
-                          QDateTime::currentSecsSinceEpoch());
+    cacheObj->setProperty((kindPrefix + QStringLiteral("_ts_") + keyHash).toUtf8().constData(), now);
+}
+
+void launchSharedJsonRequest(QObject *inflight,
+                             QNetworkAccessManager *nam,
+                             const QUrl &url,
+                             const QString &kindPrefix,
+                             const QString &rawKey,
+                             const QString &keyHash,
+                             int maxEntries)
+{
+    if (!inflight || !nam)
+        return;
+
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("KLookup/0.1 (https://github.com/arran4/klookup)"));
+    request.setRawHeader("Accept", "application/json");
+    request.setTransferTimeout(30000);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+
+    QNetworkReply *reply = nam->get(request);
+    if (!reply) {
+        inflight->setProperty("_mb_result_error", QStringLiteral("Network request failed"));
+        inflight->setProperty("_mb_done", true);
+        inflight->setObjectName(QStringLiteral("done_") + keyHash);
+        inflight->deleteLater();
+        return;
+    }
+
+    inflight->setProperty("_mb_reply", QVariant::fromValue<QObject *>(reply));
+    reply->setReadBufferSize(8 * 1024 * 1024 + 1);
+    QObject::connect(reply, &QNetworkReply::readyRead, inflight, [reply] {
+        if (reply->bytesAvailable() > 8 * 1024 * 1024) {
+            reply->setProperty("responseTooLarge", true);
+            reply->abort();
+        }
+    });
+    QObject::connect(reply, &QNetworkReply::finished, inflight,
+                     [inflight, reply = QPointer<QNetworkReply>(reply), kindPrefix, rawKey, keyHash, maxEntries]() {
+                         if (!inflight || inflight->property("_mb_done").toBool()) {
+                             if (reply)
+                                 reply->deleteLater();
+                             return;
+                         }
+                         inflight->setProperty("_mb_reply", QVariant());
+                         if (reply)
+                             reply->deleteLater();
+
+                         QString error;
+                         int retryMs = 0;
+                         if (!reply) {
+                             error = QStringLiteral("Network request failed");
+                         } else {
+                             const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                             if (reply->property("responseTooLarge").toBool() || reply->bytesAvailable() > 8 * 1024 * 1024) {
+                                 error = QStringLiteral("Response exceeds 8 MiB limit");
+                             } else if (status && (status < 200 || status >= 300)) {
+                                 error = QStringLiteral("HTTP Error: %1").arg(status);
+                                 if (status == 429 || status == 503) {
+                                     const auto retry = reply->rawHeader("Retry-After");
+                                     bool ok = false;
+                                     const qint64 seconds = retry.toLongLong(&ok);
+                                     const qint64 delay = ok
+                                         ? qBound(qint64(0), seconds, qint64(86400)) * 1000
+                                         : QDateTime::currentDateTimeUtc().msecsTo(
+                                               QDateTime::fromString(QString::fromLatin1(retry), Qt::RFC2822Date));
+                                     retryMs = int(qBound(qint64(1000), delay, qint64(86400000)));
+                                 }
+                             } else if (reply->error() != QNetworkReply::NoError) {
+                                 error = reply->error() == QNetworkReply::TimeoutError
+                                     ? QStringLiteral("Request timed out")
+                                     : QStringLiteral("Network request failed");
+                             }
+                         }
+                         if (error.isEmpty() && (!reply || !reply->isReadable()))
+                             error = QStringLiteral("Provider reply closed before completion");
+                         QJsonParseError parseError;
+                         const QByteArray rawBytes = error.isEmpty() ? reply->readAll() : QByteArray();
+                         const QJsonDocument doc = error.isEmpty() ? QJsonDocument::fromJson(rawBytes, &parseError) : QJsonDocument();
+                         if (error.isEmpty() && (parseError.error != QJsonParseError::NoError || !doc.isObject()))
+                             error = QStringLiteral("Failed to parse JSON response");
+
+                         if (error.isEmpty()) {
+                             const QJsonObject root = doc.object();
+                             const bool expectedShape = (kindPrefix == QLatin1String("search"))
+                                 ? root.value(QStringLiteral("data")).isArray()
+                                 : root.value(QStringLiteral("data")).isObject();
+                             if (expectedShape)
+                                 writeCachedJson(kindPrefix, rawKey, root, maxEntries);
+                             inflight->setProperty("_mb_result_json", doc.toJson(QJsonDocument::Compact));
+                         } else {
+                             inflight->setProperty("_mb_result_error", error);
+                             inflight->setProperty("_mb_result_retry_ms", retryMs);
+                         }
+                         inflight->setProperty("_mb_done", true);
+                         inflight->setObjectName(QStringLiteral("done_") + keyHash);
+                         inflight->deleteLater();
+                     });
+    QObject::connect(reply, &QObject::destroyed, inflight, [inflight, keyHash]() {
+        if (!inflight || inflight->property("_mb_done").toBool())
+            return;
+        inflight->setProperty("_mb_reply", QVariant());
+        inflight->setProperty("_mb_result_error", QStringLiteral("Network request failed"));
+        inflight->setProperty("_mb_done", true);
+        inflight->setObjectName(QStringLiteral("done_") + keyHash);
+        inflight->deleteLater();
+    });
 }
 
 } // namespace
@@ -105,6 +267,19 @@ void ProviderMangaBaka::clearSharedCache()
 {
     QMutexLocker locker(&cacheAccessMutex());
     if (QObject *cacheObj = sharedCacheObject()) {
+        for (QObject *child : cacheObj->children()) {
+            if (child->objectName() == QLatin1String("_mb_shared_nam"))
+                continue;
+            if (auto *reply = qobject_cast<QNetworkReply *>(child->property("_mb_reply").value<QObject *>())) {
+                child->setProperty("_mb_reply", QVariant());
+                reply->disconnect(child);
+                reply->abort();
+                if (reply)
+                    reply->deleteLater();
+            }
+            child->setProperty("_mb_done", true);
+            child->deleteLater();
+        }
         for (const QByteArray &name : cacheObj->dynamicPropertyNames()) {
             cacheObj->setProperty(name.constData(), QVariant());
         }
@@ -119,13 +294,26 @@ int ProviderMangaBaka::sharedCacheNetworkRequestCount()
     return cacheObj ? cacheObj->property("_mb_net_count").toInt() : 0;
 }
 
+void ProviderMangaBaka::setSharedCacheTtlMsForTesting(qint64 ttlMs)
+{
+    QMutexLocker locker(&cacheAccessMutex());
+    if (QObject *cacheObj = sharedCacheObject())
+        cacheObj->setProperty("_mb_ttl_ms", qMax<qint64>(0, ttlMs));
+}
+
 ProviderMangaBaka::ProviderMangaBaka(QObject *parent)
+    : ProviderMangaBaka(QStringLiteral("Provider-mangabaka"), parent)
+{
+}
+
+ProviderMangaBaka::ProviderMangaBaka(const QString &optionsConfigGroup, QObject *parent)
     : SearchProvider(parent)
     , m_nam(new QNetworkAccessManager(this))
     , m_defaultNam(m_nam)
     , m_reply(nullptr)
+    , m_optionsConfigGroup(optionsConfigGroup.isEmpty() ? QStringLiteral("Provider-mangabaka") : optionsConfigGroup)
 {
-    const KConfigGroup config(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Provider-mangabaka"));
+    const KConfigGroup config(KSharedConfig::openConfig(QStringLiteral("klookuprc")), m_optionsConfigGroup);
     const auto saved = config.readEntry(QStringLiteral("Formats"), QStringList());
     for (const auto &type : supportedFormats())
         if (saved.contains(type))
@@ -152,10 +340,95 @@ void ProviderMangaBaka::search(const QString &query)
     requestPage(query, QString(), 0);
 }
 
+void ProviderMangaBaka::cancelSearchLane()
+{
+    ++m_searchGeneration;
+    ProviderRequest::cancel(m_reply, this);
+    detachInflight(m_activeSearchInflight);
+}
+
+void ProviderMangaBaka::cancelDetailLane()
+{
+    ++m_detailGeneration;
+    ProviderRequest::cancel(m_detailReply, this);
+    detachInflight(m_activeDetailInflight);
+}
+
+void ProviderMangaBaka::detachInflight(QPointer<QObject> &slot)
+{
+    QObject *inflight = slot.data();
+    slot.clear();
+    if (!inflight)
+        return;
+    inflight->disconnect(this);
+    if (inflight->property("_mb_done").toBool())
+        return;
+    int waiters = inflight->property("_mb_waiters").toInt();
+    waiters = qMax(0, waiters - 1);
+    inflight->setProperty("_mb_waiters", waiters);
+    if (waiters == 0) {
+        inflight->setProperty("_mb_done", true);
+        const QString keyHash = inflight->property("_mb_key_hash").toString();
+        inflight->setObjectName(QStringLiteral("cancelled_") + keyHash);
+        if (auto *reply = qobject_cast<QNetworkReply *>(inflight->property("_mb_reply").value<QObject *>())) {
+            inflight->setProperty("_mb_reply", QVariant());
+            reply->disconnect(inflight);
+            reply->abort();
+            if (reply)
+                reply->deleteLater();
+        }
+        inflight->deleteLater();
+    }
+}
+
+void ProviderMangaBaka::subscribeInflight(QObject *inflight, bool isDetail, quint64 generation, const QString &token,
+                                          const QString &resultId, quint64 requestId)
+{
+    if (!inflight)
+        return;
+    if (isDetail)
+        m_activeDetailInflight = inflight;
+    else
+        m_activeSearchInflight = inflight;
+    inflight->setProperty("_mb_waiters", inflight->property("_mb_waiters").toInt() + 1);
+    const QPointer<QObject> inflightPtr(inflight);
+    connect(inflight, &QObject::objectNameChanged, this,
+            [this, inflightPtr, isDetail, generation, token, resultId, requestId](const QString &) {
+                const quint64 currentGen = isDetail ? m_detailGeneration : m_searchGeneration;
+                if (generation != currentGen || !inflightPtr || !inflightPtr->property("_mb_done").toBool())
+                    return;
+                QPointer<QObject> &slot = isDetail ? m_activeDetailInflight : m_activeSearchInflight;
+                if (slot == inflightPtr)
+                    slot.clear();
+                inflightPtr->disconnect(this);
+
+                const QString error = inflightPtr->property("_mb_result_error").toString();
+                if (!error.isEmpty()) {
+                    const int retryMs = inflightPtr->property("_mb_result_retry_ms").toInt();
+                    if (requestId)
+                        emit requestFailed(requestId, error, retryMs);
+                    else
+                        emit searchFailed(id(), error);
+                    return;
+                }
+
+                const QByteArray payload = inflightPtr->property("_mb_result_json").toByteArray();
+                const QJsonDocument doc = QJsonDocument::fromJson(payload);
+                if (!doc.isObject()) {
+                    ProviderRequest::fail(this, requestId, QStringLiteral("Failed to parse JSON response"));
+                    return;
+                }
+                if (isDetail)
+                    handleDetailRoot(doc.object(), resultId, requestId);
+                else
+                    handleSearchRoot(doc.object(), token, requestId);
+            });
+}
+
 void ProviderMangaBaka::cancelRequests()
 {
-    ProviderRequest::cancel(m_reply, this);
-    ProviderRequest::cancel(m_detailReply, this);
+    cancelSearchLane();
+    cancelDetailLane();
 }
 
 SearchResult ProviderMangaBaka::decorateSearchResult(SearchResult result, const QJsonObject &) const
@@ -174,6 +447,7 @@ void ProviderMangaBaka::cloneStateInto(ProviderMangaBaka *target) const
         return;
     target->setEnabled(isEnabled());
     target->m_formats = m_formats;
+    target->m_optionsConfigGroup = m_optionsConfigGroup;
 }
 
 SearchResult ProviderMangaBaka::parseResult(const QJsonObject &obj) const
@@ -270,6 +544,7 @@ void ProviderMangaBaka::handleDetailRoot(const QJsonObject &root, const QString 
 
 void ProviderMangaBaka::requestPage(const QString &query, const QString &token, quint64 requestId)
 {
+    cancelSearchLane();
     bool ok = false;
     const int position = token.toInt(&ok);
     if (!token.isEmpty() && (!ok || position < 1 || position > 1200)) {
@@ -291,25 +566,47 @@ void ProviderMangaBaka::requestPage(const QString &query, const QString &token, 
     if (useSharedCache) {
         QJsonObject cached;
         if (tryReadCachedJson(QStringLiteral("search"), cacheKey, &cached)) {
-            QTimer::singleShot(0, this, [this, cached, token, requestId]() {
+            const quint64 gen = m_searchGeneration;
+            QTimer::singleShot(0, this, [this, gen, cached, token, requestId]() {
+                if (gen != m_searchGeneration)
+                    return;
                 handleSearchRoot(cached, token, requestId);
             });
             return;
         }
-        QMutexLocker locker(&cacheAccessMutex());
-        if (QObject *cacheObj = sharedCacheObject())
-            cacheObj->setProperty("_mb_net_count", cacheObj->property("_mb_net_count").toInt() + 1);
+        if (QObject *cacheObj = sharedCacheObject()) {
+            const QString keyHash = cacheKeyHash(QStringLiteral("search"), cacheKey);
+            const QString inflightName = QStringLiteral("inflight_") + keyHash;
+            QObject *inflight = cacheObj->findChild<QObject *>(inflightName, Qt::FindDirectChildrenOnly);
+            if (inflight && !inflight->property("_mb_done").toBool()) {
+                subscribeInflight(inflight, false, m_searchGeneration, token, QString(), requestId);
+                return;
+            }
+            inflight = new QObject(cacheObj);
+            inflight->setObjectName(inflightName);
+            inflight->setProperty("_mb_key_hash", keyHash);
+            inflight->setProperty("_mb_waiters", 0);
+            inflight->setProperty("_mb_done", false);
+            subscribeInflight(inflight, false, m_searchGeneration, token, QString(), requestId);
+
+            {
+                QMutexLocker locker(&cacheAccessMutex());
+                cacheObj->setProperty("_mb_net_count", cacheObj->property("_mb_net_count").toInt() + 1);
+            }
+            QNetworkAccessManager *effectiveNam = (m_nam == m_defaultNam) ? sharedNetworkAccessManager(cacheObj) : m_nam;
+            launchSharedJsonRequest(inflight, effectiveNam, url, QStringLiteral("search"), cacheKey, keyHash, kMaxSearchEntries);
+            return;
+        }
     }
 
-    ProviderRequest::getJson(this, m_nam, m_reply, url, requestId, [this, requestId, token, useSharedCache, cacheKey](const QJsonObject &root) {
-        if (useSharedCache && root.value(QStringLiteral("data")).isArray())
-            writeCachedJson(QStringLiteral("search"), cacheKey, root, kMaxSearchEntries);
+    ProviderRequest::getJson(this, m_nam, m_reply, url, requestId, [this, requestId, token](const QJsonObject &root) {
         handleSearchRoot(root, token, requestId);
     });
 }
 
 void ProviderMangaBaka::requestDetails(const QString &resultId, const QString &token, quint64 requestId)
 {
+    cancelDetailLane();
     if (!token.isEmpty() || !QRegularExpression(QStringLiteral("^[1-9][0-9]{0,9}$")).match(resultId).hasMatch()) {
         ProviderRequest::fail(this, requestId, QStringLiteral("Invalid result identity or detail token"));
         return;
@@ -326,19 +623,40 @@ void ProviderMangaBaka::requestDetails(const QString &resultId, const QString &t
     if (useSharedCache) {
         QJsonObject cached;
         if (tryReadCachedJson(QStringLiteral("detail"), resultId, &cached)) {
-            QTimer::singleShot(0, this, [this, cached, resultId, requestId]() {
+            const quint64 gen = m_detailGeneration;
+            QTimer::singleShot(0, this, [this, gen, cached, resultId, requestId]() {
+                if (gen != m_detailGeneration)
+                    return;
                 handleDetailRoot(cached, resultId, requestId);
             });
             return;
         }
-        QMutexLocker locker(&cacheAccessMutex());
-        if (QObject *cacheObj = sharedCacheObject())
-            cacheObj->setProperty("_mb_net_count", cacheObj->property("_mb_net_count").toInt() + 1);
+        if (QObject *cacheObj = sharedCacheObject()) {
+            const QString keyHash = cacheKeyHash(QStringLiteral("detail"), resultId);
+            const QString inflightName = QStringLiteral("inflight_") + keyHash;
+            QObject *inflight = cacheObj->findChild<QObject *>(inflightName, Qt::FindDirectChildrenOnly);
+            if (inflight && !inflight->property("_mb_done").toBool()) {
+                subscribeInflight(inflight, true, m_detailGeneration, QString(), resultId, requestId);
+                return;
+            }
+            inflight = new QObject(cacheObj);
+            inflight->setObjectName(inflightName);
+            inflight->setProperty("_mb_key_hash", keyHash);
+            inflight->setProperty("_mb_waiters", 0);
+            inflight->setProperty("_mb_done", false);
+            subscribeInflight(inflight, true, m_detailGeneration, QString(), resultId, requestId);
+
+            {
+                QMutexLocker locker(&cacheAccessMutex());
+                cacheObj->setProperty("_mb_net_count", cacheObj->property("_mb_net_count").toInt() + 1);
+            }
+            QNetworkAccessManager *effectiveNam = (m_nam == m_defaultNam) ? sharedNetworkAccessManager(cacheObj) : m_nam;
+            launchSharedJsonRequest(inflight, effectiveNam, url, QStringLiteral("detail"), resultId, keyHash, kMaxDetailEntries);
+            return;
+        }
     }
 
-    ProviderRequest::getJson(this, m_nam, m_detailReply, url, requestId, [this, resultId, requestId, useSharedCache](const QJsonObject &root) {
-        if (useSharedCache && root.value(QStringLiteral("data")).isObject())
-            writeCachedJson(QStringLiteral("detail"), resultId, root, kMaxDetailEntries);
+    ProviderRequest::getJson(this, m_nam, m_detailReply, url, requestId, [this, resultId, requestId](const QJsonObject &root) {
         handleDetailRoot(root, resultId, requestId);
     });
 }
@@ -477,7 +795,7 @@ QString ProviderMangaBaka::formatLabel(const QString &type)
 }
 QWidget *ProviderMangaBaka::createOptionsWidget(QWidget *parent) const
 {
-    auto *widget = new QGroupBox(QStringLiteral("MangaBaka formats"), parent);
+    auto *widget = new QGroupBox(QStringLiteral("%1 formats").arg(name()), parent);
     auto *layout = new QVBoxLayout(widget);
     auto *all = new QCheckBox(QStringLiteral("All formats"), widget);
     all->setObjectName(QStringLiteral("allFormats"));
@@ -492,7 +810,7 @@ QWidget *ProviderMangaBaka::createOptionsWidget(QWidget *parent) const
         layout->addWidget(check);
     }
     auto *hint =
-        new QLabel(QStringLiteral("Applies to new MangaBaka searches only. Selecting no specific formats also means All formats."), widget);
+        new QLabel(QStringLiteral("Applies to new %1 searches only. Selecting no specific formats also means All formats.").arg(name()), widget);
     hint->setWordWrap(true);
     layout->addWidget(hint);
     return widget;
@@ -509,7 +827,7 @@ void ProviderMangaBaka::saveOptions(QWidget *widget)
             if (check && check->isChecked())
                 m_formats.append(type);
         }
-    KConfigGroup config(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Provider-mangabaka"));
+    KConfigGroup config(KSharedConfig::openConfig(QStringLiteral("klookuprc")), m_optionsConfigGroup);
     config.writeEntry(QStringLiteral("Formats"), m_formats);
     config.sync();
 }

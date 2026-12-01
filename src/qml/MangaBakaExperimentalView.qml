@@ -229,12 +229,13 @@ ScrollView {
                     }
                 }
 
-                // Expandable titles toggle (#135, #145)
+                // Expandable titles toggle & hide artwork (#135, #145, #146)
                 RowLayout {
-                    visible: mangaModel && mangaModel.hasMoreTitles
+                    visible: mangaModel && (mangaModel.hasMoreTitles || mangaModel.artworkState === "loaded")
                     spacing: 8
                     ThemedButton {
                         objectName: "moreTitlesButton"
+                        visible: mangaModel && mangaModel.hasMoreTitles
                         text: mangaModel && mangaModel.expandAlternateTitles
                               ? qsTr("Hide alternate titles")
                               : qsTr("More titles… (%1)").arg(mangaModel ? mangaModel.allTitles.length : 0)
@@ -397,6 +398,7 @@ ScrollView {
 
         // 4. Hierarchical Weighted Tags, Explicit/Implied Filters & Spoiler Reveal (#135)
         Rectangle {
+            objectName: "tagsCard"
             Layout.fillWidth: true
             visible: mangaModel && mangaModel.totalTagCount > 0
             color: mangaModel ? mangaModel.colorBase : "#ffffff"
@@ -411,17 +413,61 @@ ScrollView {
                 anchors.margins: 8
                 spacing: 8
 
-                RowLayout {
+                Flow {
                     Layout.fillWidth: true
                     spacing: 6
+
                     Label {
-                        text: qsTr("Tags (%1)").arg(mangaModel ? mangaModel.totalTagCount : 0)
+                        objectName: "tagsSummaryLabel"
+                        text: qsTr("Tags (showing %1 of %2)")
+                                  .arg(mangaModel ? mangaModel.visibleTagCount : 0)
+                                  .arg(mangaModel ? mangaModel.totalTagCount : 0)
                         font.bold: true
                         color: mangaModel ? mangaModel.colorText : "#111111"
+                        height: 28
+                        verticalAlignment: Text.AlignVCenter
                     }
+
+                    ThemedButton {
+                        objectName: "weightFilter_core"
+                        checkedHighlight: mangaModel && mangaModel.minimumTagWeight === "core"
+                        text: qsTr("Core")
+                        onClicked: mangaModel.minimumTagWeight = "core"
+                    }
+                    ThemedButton {
+                        objectName: "weightFilter_defining"
+                        checkedHighlight: mangaModel && mangaModel.minimumTagWeight === "defining"
+                        text: qsTr("Defining+")
+                        onClicked: mangaModel.minimumTagWeight = "defining"
+                    }
+                    ThemedButton {
+                        objectName: "weightFilter_recurrent"
+                        checkedHighlight: mangaModel && mangaModel.minimumTagWeight === "recurrent"
+                        text: qsTr("Recurrent+")
+                        onClicked: mangaModel.minimumTagWeight = "recurrent"
+                    }
+                    ThemedButton {
+                        objectName: "weightFilter_incidental"
+                        checkedHighlight: mangaModel && mangaModel.minimumTagWeight === "incidental"
+                        text: qsTr("Incidental+")
+                        onClicked: mangaModel.minimumTagWeight = "incidental"
+                    }
+                    ThemedButton {
+                        objectName: "weightFilter_all"
+                        checkedHighlight: mangaModel && mangaModel.minimumTagWeight === "all"
+                        text: qsTr("All")
+                        onClicked: mangaModel.minimumTagWeight = "all"
+                    }
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+
                     TextField {
+                        id: tagFilterInput
                         objectName: "tagFilterInput"
-                        Layout.fillWidth: true
+                        width: Math.min(260, Math.max(150, tagCol.width * 0.35))
                         placeholderText: qsTr("Filter visible tags…")
                         color: mangaModel ? mangaModel.colorText : "#111111"
                         placeholderTextColor: mangaModel ? mangaModel.colorMutedText : "#666666"
@@ -437,92 +483,176 @@ ScrollView {
                         onTextChanged: if (mangaModel) mangaModel.tagFilterText = text
                     }
                     ThemedButton {
+                        objectName: "clearTagFilterButton"
+                        visible: tagFilterInput.text !== ""
+                        text: qsTr("Clear")
+                        onClicked: tagFilterInput.text = ""
+                    }
+                    ThemedButton {
+                        objectName: "genresFilterButton"
                         checkedHighlight: mangaModel && mangaModel.tagFilterMode === "genres"
                         text: mangaModel && mangaModel.tagFilterMode === "genres" ? qsTr("Genres ✓") : qsTr("Genres")
                         onClicked: mangaModel.tagFilterMode = (mangaModel.tagFilterMode === "genres" ? "all" : "genres")
                     }
                     ThemedButton {
+                        objectName: "explicitFilterButton"
                         checkedHighlight: mangaModel && mangaModel.tagFilterMode === "explicit"
                         text: mangaModel && mangaModel.tagFilterMode === "explicit" ? qsTr("Explicit ✓") : qsTr("Explicit")
                         onClicked: mangaModel.tagFilterMode = (mangaModel.tagFilterMode === "explicit" ? "all" : "explicit")
                     }
+                    ThemedButton {
+                        objectName: "toggleImpliedTagsButton"
+                        visible: mangaModel && (mangaModel.totalImpliedCount > 0 || mangaModel.showImpliedTags)
+                        checkedHighlight: mangaModel && mangaModel.showImpliedTags
+                        text: {
+                            if (!mangaModel) return "";
+                            if (mangaModel.showImpliedTags) return qsTr("Implied ✓");
+                            if (mangaModel.hiddenImpliedCount > 0)
+                                return qsTr("Show implied (+%1)").arg(mangaModel.hiddenImpliedCount);
+                            return qsTr("Implied off (%1 at All)").arg(mangaModel.totalImpliedCount);
+                        }
+                        onClicked: mangaModel.showImpliedTags = !mangaModel.showImpliedTags
+                    }
+                    ThemedButton {
+                        objectName: "toggleSpoilersButton"
+                        visible: mangaModel && mangaModel.spoilerTagCount > 0
+                        checkedHighlight: mangaModel && mangaModel.revealSpoilers
+                        text: mangaModel && mangaModel.revealSpoilers
+                              ? qsTr("Mask spoilers")
+                              : qsTr("Reveal spoilers (%1)").arg(mangaModel ? mangaModel.spoilerTagCount : 0)
+                        onClicked: mangaModel.revealSpoilers = !mangaModel.revealSpoilers
+                    }
                 }
 
-                Flow {
+                // Grouped hierarchical tags (Genres + sorted taxonomy categories)
+                ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 6
+                    spacing: 8
+                    visible: mangaModel && mangaModel.visibleTagGroups.length > 0
 
                     Repeater {
-                        model: mangaModel ? mangaModel.visibleTags : []
-                        delegate: Rectangle {
-                            id: tagChip
-                            property bool isSpoilerMasked: modelData.isSpoiler && !modelData.isRevealed
-                            property bool isImplied: !modelData.isExplicit
-                            activeFocusOnTab: true
-                            radius: 4
-                            color: {
-                                if (isSpoilerMasked)
-                                    return mangaModel ? mangaModel.colorAlternateBase : "#dddddd";
-                                if (tagMouse.containsMouse || activeFocus)
-                                    return mangaModel ? mangaModel.colorHighlight : "#3584e4";
-                                return modelData.isGenre
-                                    ? (mangaModel ? mangaModel.colorButton : "#e4e4e4")
-                                    : (mangaModel ? mangaModel.colorAlternateBase : "#efefef");
-                            }
-                            border.color: isImplied
-                                ? (mangaModel ? mangaModel.colorLink : "#1c71d8")
-                                : (mangaModel ? mangaModel.colorMid : "#aaaaaa")
-                            border.width: 1
-                            implicitWidth: chipRow.implicitWidth + 14
-                            implicitHeight: chipRow.implicitHeight + 8
+                        model: mangaModel ? mangaModel.visibleTagGroups : []
+                        delegate: ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
 
-                            RowLayout {
-                                id: chipRow
-                                anchors.centerIn: parent
-                                spacing: 4
-                                Label {
-                                    text: modelData.displayText
-                                    textFormat: Text.PlainText
-                                    font.pixelSize: 11
-                                    font.italic: !modelData.isExplicit || tagChip.isSpoilerMasked
-                                    color: (!tagChip.isSpoilerMasked && (tagMouse.containsMouse || tagChip.activeFocus))
-                                           ? (mangaModel ? mangaModel.colorHighlightedText : "#ffffff")
-                                           : (mangaModel ? mangaModel.colorText : "#111111")
-                                }
-                                Label {
-                                    visible: !tagChip.isSpoilerMasked && modelData.weightLabel !== ""
-                                    text: "[" + modelData.weightLabel + (!modelData.isExplicit ? "·implied" : "") + "]"
-                                    textFormat: Text.PlainText
-                                    font.pixelSize: 10
-                                    color: (!tagChip.isSpoilerMasked && (tagMouse.containsMouse || tagChip.activeFocus))
-                                           ? (mangaModel ? mangaModel.colorHighlightedText : "#ffffff")
-                                           : (mangaModel ? mangaModel.colorMutedText : "#666666")
-                                }
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.category + " (" + modelData.count + ")"
+                                textFormat: Text.PlainText
+                                font.bold: true
+                                font.pixelSize: 12
+                                color: mangaModel ? mangaModel.colorMutedText : "#555555"
                             }
 
-                            onActiveFocusChanged: {
-                                if (mangaModel && modelData.isSpoiler)
-                                    mangaModel.peekSpoilerTag(modelData.index, activeFocus);
-                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
 
-                            Keys.onSpacePressed: {
-                                if (mangaModel) {
-                                    if (modelData.isSpoiler) mangaModel.toggleSpoilerTag(modelData.index);
-                                    mangaModel.selectTag(modelData.index);
-                                }
-                            }
+                                Repeater {
+                                    model: modelData.tags
+                                    delegate: Rectangle {
+                                        id: tagChip
+                                        property bool isSpoilerMasked: modelData.isSpoiler && !modelData.isRevealed
+                                        property bool isImplied: !modelData.isExplicit
+                                        property bool isSelected: mangaModel && mangaModel.selectedTagIndex === modelData.index
+                                        activeFocusOnTab: true
+                                        radius: 4
+                                        color: {
+                                            if (isSelected)
+                                                return mangaModel ? mangaModel.colorHighlight : "#3584e4";
+                                            if (isSpoilerMasked)
+                                                return mangaModel ? mangaModel.colorAlternateBase : "#dddddd";
+                                            if (tagMouse.containsMouse || activeFocus)
+                                                return mangaModel ? mangaModel.colorHighlight : "#3584e4";
+                                            return modelData.isGenre
+                                                ? (mangaModel ? mangaModel.colorButton : "#e4e4e4")
+                                                : (mangaModel ? mangaModel.colorAlternateBase : "#efefef");
+                                        }
+                                        border.color: {
+                                            if (isSelected)
+                                                return mangaModel ? mangaModel.colorHighlight : "#3584e4";
+                                            if (isImplied && !isSpoilerMasked)
+                                                return mangaModel ? mangaModel.colorLink : "#1c71d8";
+                                            return mangaModel ? mangaModel.colorMid : "#aaaaaa";
+                                        }
+                                        border.width: 1
+                                        implicitWidth: Math.min(tagCol.width, chipRow.implicitWidth + 14)
+                                        implicitHeight: chipRow.implicitHeight + 8
 
-                            MouseArea {
-                                id: tagMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onEntered: if (mangaModel && modelData.isSpoiler) mangaModel.peekSpoilerTag(modelData.index, true)
-                                onExited: if (mangaModel && modelData.isSpoiler) mangaModel.peekSpoilerTag(modelData.index, false)
-                                onClicked: {
-                                    if (mangaModel) {
-                                        if (modelData.isSpoiler) mangaModel.toggleSpoilerTag(modelData.index);
-                                        mangaModel.selectTag(modelData.index);
+                                        RowLayout {
+                                            id: chipRow
+                                            anchors.centerIn: parent
+                                            spacing: 4
+
+                                            Label {
+                                                visible: !tagChip.isSpoilerMasked && modelData.subPath !== ""
+                                                text: modelData.subPath + " ›"
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 10
+                                                color: (tagChip.isSelected || tagMouse.containsMouse || tagChip.activeFocus)
+                                                       ? (mangaModel ? mangaModel.colorHighlightedText : "#ffffff")
+                                                       : (mangaModel ? mangaModel.colorMutedText : "#666666")
+                                            }
+                                            Label {
+                                                text: modelData.displayText
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 11
+                                                font.bold: !tagChip.isSpoilerMasked && modelData.weightRank === 5
+                                                font.italic: (!modelData.isExplicit && !tagChip.isSpoilerMasked) || tagChip.isSpoilerMasked
+                                                color: ((!tagChip.isSpoilerMasked && (tagMouse.containsMouse || tagChip.activeFocus)) || tagChip.isSelected)
+                                                       ? (mangaModel ? mangaModel.colorHighlightedText : "#ffffff")
+                                                       : (mangaModel ? mangaModel.colorText : "#111111")
+                                            }
+                                            Label {
+                                                visible: !tagChip.isSpoilerMasked && modelData.weightDisplay !== ""
+                                                text: "[" + modelData.weightDisplay + (!modelData.isExplicit ? "·implied" : "") + "]"
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 10
+                                                color: (tagChip.isSelected || tagMouse.containsMouse || tagChip.activeFocus)
+                                                       ? (mangaModel ? mangaModel.colorHighlightedText : "#ffffff")
+                                                       : (mangaModel ? mangaModel.colorMutedText : "#666666")
+                                            }
+                                            Label {
+                                                visible: !tagChip.isSpoilerMasked && modelData.isContentAdvisory
+                                                text: "⚠ " + modelData.contentRating
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                                color: (tagChip.isSelected || tagMouse.containsMouse || tagChip.activeFocus)
+                                                       ? (mangaModel ? mangaModel.colorHighlightedText : "#ffffff")
+                                                       : (mangaModel ? mangaModel.colorLink : "#c01c28")
+                                            }
+                                        }
+
+                                        Keys.onSpacePressed: {
+                                            if (mangaModel) {
+                                                if (modelData.isSpoiler && (!modelData.isRevealed || !mangaModel.revealSpoilers))
+                                                    mangaModel.toggleSpoilerTag(modelData.index);
+                                                mangaModel.selectTag(modelData.index);
+                                            }
+                                        }
+                                        Keys.onReturnPressed: {
+                                            if (mangaModel) {
+                                                if (modelData.isSpoiler && (!modelData.isRevealed || !mangaModel.revealSpoilers))
+                                                    mangaModel.toggleSpoilerTag(modelData.index);
+                                                mangaModel.selectTag(modelData.index);
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            id: tagMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                if (mangaModel) {
+                                                    if (modelData.isSpoiler && !modelData.isRevealed)
+                                                        mangaModel.toggleSpoilerTag(modelData.index);
+                                                    mangaModel.selectTag(modelData.index);
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -530,48 +660,148 @@ ScrollView {
                     }
                 }
 
-                // Expand lower weight tiers & toggle implied/spoiler visibility
+                // Empty state / below-weight hint
                 Flow {
                     Layout.fillWidth: true
-                    spacing: 6
-                    ThemedButton {
-                        objectName: "toggleLowerTiersButton"
-                        visible: mangaModel && (mangaModel.hiddenLowerTierCount > 0 || mangaModel.showLowerTagTiers)
-                        text: mangaModel && mangaModel.showLowerTagTiers
-                              ? qsTr("Show Core and Defining only")
-                              : qsTr("Show all tiers (+%1)").arg(mangaModel ? mangaModel.hiddenLowerTierCount : 0)
-                        onClicked: mangaModel.showLowerTagTiers = !mangaModel.showLowerTagTiers
+                    spacing: 8
+                    visible: mangaModel && mangaModel.totalTagCount > 0 && mangaModel.visibleTagGroups.length === 0
+
+                    Label {
+                        objectName: "emptyTagsHintLabel"
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: mangaModel ? mangaModel.colorMutedText : "#666666"
+                        text: mangaModel && mangaModel.hiddenMatchesBelowWeightCount > 0
+                              ? qsTr("%1 matching tag(s) exist below the current minimum weight threshold.")
+                                    .arg(mangaModel.hiddenMatchesBelowWeightCount)
+                              : qsTr("No tags match the current weight, implied, or text filters.")
                     }
                     ThemedButton {
-                        objectName: "toggleImpliedTagsButton"
-                        visible: mangaModel && (mangaModel.hiddenImpliedCount > 0 || !mangaModel.showImpliedTags)
-                        text: mangaModel && mangaModel.showImpliedTags
-                              ? qsTr("Hide implied tags")
-                              : qsTr("Show implied tags (+%1)").arg(mangaModel ? mangaModel.hiddenImpliedCount : 0)
-                        onClicked: mangaModel.showImpliedTags = !mangaModel.showImpliedTags
-                    }
-                    ThemedButton {
-                        objectName: "toggleSpoilersButton"
-                        visible: mangaModel && mangaModel.spoilerTagCount > 0
-                        text: mangaModel && mangaModel.revealSpoilers
-                              ? qsTr("Mask spoiler tags")
-                              : qsTr("Reveal all spoilers (%1)").arg(mangaModel ? mangaModel.spoilerTagCount : 0)
-                        onClicked: mangaModel.revealSpoilers = !mangaModel.revealSpoilers
+                        objectName: "showAllWeightsHintButton"
+                        visible: mangaModel && mangaModel.hiddenMatchesBelowWeightCount > 0
+                        text: qsTr("Show all weights")
+                        onClicked: mangaModel.minimumTagWeight = "all"
                     }
                 }
 
-                Label {
-                    objectName: "selectedTagDetails"
+                // Selected Tag Detail Panel
+                Rectangle {
+                    objectName: "selectedTagPanel"
                     Layout.fillWidth: true
-                    visible: mangaModel && mangaModel.selectedTagName !== ""
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WordWrap
-                    color: mangaModel ? mangaModel.colorMutedText : "#555555"
-                    text: mangaModel
-                          ? (mangaModel.selectedTagPath !== ""
-                             ? (mangaModel.selectedTagPath + " — " + mangaModel.selectedTagDescription)
-                             : (mangaModel.selectedTagName + ": " + mangaModel.selectedTagDescription))
-                          : ""
+                    visible: mangaModel && mangaModel.selectedTagIndex >= 0
+                    color: mangaModel ? mangaModel.colorAlternateBase : "#f0f0f0"
+                    border.color: mangaModel ? mangaModel.colorMid : "#bbbbbb"
+                    border.width: 1
+                    radius: 4
+                    implicitHeight: selectedTagCol.implicitHeight + 14
+
+                    ColumnLayout {
+                        id: selectedTagCol
+                        anchors.fill: parent
+                        anchors.margins: 7
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Label {
+                                objectName: "selectedTagNameLabel"
+                                Layout.fillWidth: true
+                                text: mangaModel ? mangaModel.selectedTagName : ""
+                                textFormat: Text.PlainText
+                                font.bold: true
+                                color: mangaModel ? mangaModel.colorText : "#111111"
+                                wrapMode: Text.WordWrap
+                            }
+                            ThemedButton {
+                                objectName: "filterByCategoryButton"
+                                visible: mangaModel && mangaModel.selectedTagCategory !== "" &&
+                                         (!mangaModel.selectedTagIsSpoiler || mangaModel.selectedTagIsRevealed)
+                                text: qsTr("Filter category")
+                                onClicked: mangaModel.filterByCategory(mangaModel.selectedTagCategory)
+                            }
+                            ThemedButton {
+                                objectName: "remaskSpoilerButton"
+                                visible: mangaModel && mangaModel.selectedTagCanRemask
+                                text: qsTr("Mask spoiler")
+                                onClicked: mangaModel.toggleSpoilerTag(mangaModel.selectedTagIndex)
+                            }
+                            ThemedButton {
+                                objectName: "closeSelectedTagButton"
+                                text: qsTr("Close")
+                                onClicked: mangaModel.clearSelectedTag()
+                            }
+                        }
+
+                        Label {
+                            objectName: "selectedTagPathLabel"
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            text: mangaModel ? mangaModel.selectedTagPath : ""
+                            textFormat: Text.PlainText
+                            font.pixelSize: 11
+                            color: mangaModel ? mangaModel.colorMutedText : "#666666"
+                            wrapMode: Text.WordWrap
+                        }
+
+                        Label {
+                            objectName: "selectedTagMetaLabel"
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            text: mangaModel ? mangaModel.selectedTagMetaLine : ""
+                            textFormat: Text.PlainText
+                            font.pixelSize: 11
+                            color: mangaModel ? mangaModel.colorLink : "#1c71d8"
+                            wrapMode: Text.WordWrap
+                        }
+
+                        Label {
+                            objectName: "selectedTagDetails"
+                            Layout.fillWidth: true
+                            text: mangaModel ? mangaModel.selectedTagDescription : ""
+                            textFormat: Text.PlainText
+                            color: mangaModel ? mangaModel.colorText : "#111111"
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4b. External Links Card
+        Rectangle {
+            objectName: "externalLinksCard"
+            Layout.fillWidth: true
+            visible: mangaModel && mangaModel.externalLinks.length > 0
+            color: mangaModel ? mangaModel.colorBase : "#ffffff"
+            border.color: mangaModel ? mangaModel.colorMid : "#cccccc"
+            border.width: 1
+            radius: 6
+            implicitHeight: linksCol.implicitHeight + 16
+
+            ColumnLayout {
+                id: linksCol
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 6
+
+                Label {
+                    text: qsTr("External Links")
+                    font.bold: true
+                    color: mangaModel ? mangaModel.colorText : "#111111"
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Repeater {
+                        model: mangaModel ? mangaModel.externalLinks : []
+                        delegate: ThemedButton {
+                            text: modelData.language ? (modelData.label + " [" + modelData.language + "]") : modelData.label
+                            onClicked: mangaModel.openSafeLink(modelData.url)
+                        }
+                    }
                 }
             }
         }
@@ -617,6 +847,11 @@ ScrollView {
                         objectName: "prefSaveGlobalButton"
                         text: qsTr("Save as global default")
                         onClicked: mangaModel.saveAsGlobalDefault()
+                    }
+                    ThemedButton {
+                        objectName: "prefClearProviderDefaultButton"
+                        text: qsTr("Clear provider default")
+                        onClicked: mangaModel.clearProviderDefault()
                     }
                     ThemedButton {
                         objectName: "prefResetButton"

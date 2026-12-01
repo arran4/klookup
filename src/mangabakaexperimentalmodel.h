@@ -45,17 +45,31 @@ class MangaBakaExperimentalModel : public QObject
     Q_PROPERTY(QVariantList allTitles READ allTitles NOTIFY dataChanged)
     Q_PROPERTY(bool hasMoreTitles READ hasMoreTitles NOTIFY dataChanged)
     Q_PROPERTY(QVariantList visibleTags READ visibleTags NOTIFY tagsChanged)
+    Q_PROPERTY(QVariantList visibleTagGroups READ visibleTagGroups NOTIFY tagsChanged)
     Q_PROPERTY(int totalTagCount READ totalTagCount NOTIFY dataChanged)
+    Q_PROPERTY(int visibleTagCount READ visibleTagCount NOTIFY tagsChanged)
+    Q_PROPERTY(int hiddenByWeightCount READ hiddenByWeightCount NOTIFY tagsChanged)
     Q_PROPERTY(int hiddenLowerTierCount READ hiddenLowerTierCount NOTIFY tagsChanged)
     Q_PROPERTY(int hiddenImpliedCount READ hiddenImpliedCount NOTIFY tagsChanged)
+    Q_PROPERTY(int totalImpliedCount READ totalImpliedCount NOTIFY dataChanged)
     Q_PROPERTY(int spoilerTagCount READ spoilerTagCount NOTIFY dataChanged)
+    Q_PROPERTY(int maskedSpoilerCount READ maskedSpoilerCount NOTIFY tagsChanged)
+    Q_PROPERTY(int hiddenMatchesBelowWeightCount READ hiddenMatchesBelowWeightCount NOTIFY tagsChanged)
+    Q_PROPERTY(QVariantMap weightTierCounts READ weightTierCounts NOTIFY dataChanged)
+    Q_PROPERTY(int selectedTagIndex READ selectedTagIndex NOTIFY tagSelectionChanged)
     Q_PROPERTY(QString selectedTagName READ selectedTagName NOTIFY tagSelectionChanged)
     Q_PROPERTY(QString selectedTagPath READ selectedTagPath NOTIFY tagSelectionChanged)
     Q_PROPERTY(QString selectedTagDescription READ selectedTagDescription NOTIFY tagSelectionChanged)
+    Q_PROPERTY(QString selectedTagMetaLine READ selectedTagMetaLine NOTIFY tagSelectionChanged)
+    Q_PROPERTY(QString selectedTagCategory READ selectedTagCategory NOTIFY tagSelectionChanged)
+    Q_PROPERTY(bool selectedTagIsSpoiler READ selectedTagIsSpoiler NOTIFY tagSelectionChanged)
+    Q_PROPERTY(bool selectedTagIsRevealed READ selectedTagIsRevealed NOTIFY tagSelectionChanged)
+    Q_PROPERTY(bool selectedTagCanRemask READ selectedTagCanRemask NOTIFY tagSelectionChanged)
     Q_PROPERTY(bool hasRawSources READ hasRawSources NOTIFY dataChanged)
 
     // Interactive filter & display preferences (#144)
     Q_PROPERTY(bool expandAlternateTitles READ expandAlternateTitles WRITE setExpandAlternateTitles NOTIFY preferencesChanged)
+    Q_PROPERTY(QString minimumTagWeight READ minimumTagWeight WRITE setMinimumTagWeight NOTIFY preferencesChanged)
     Q_PROPERTY(bool showLowerTagTiers READ showLowerTagTiers WRITE setShowLowerTagTiers NOTIFY preferencesChanged)
     Q_PROPERTY(bool showImpliedTags READ showImpliedTags WRITE setShowImpliedTags NOTIFY preferencesChanged)
     Q_PROPERTY(bool revealSpoilers READ revealSpoilers WRITE setRevealSpoilers NOTIFY preferencesChanged)
@@ -80,10 +94,17 @@ class MangaBakaExperimentalModel : public QObject
     Q_PROPERTY(QString colorMid READ colorMid NOTIFY themeChanged)
 
 public:
+    enum class PreferenceScope {
+        BuiltInDefault,
+        GlobalDefault,
+        ProviderDefault,
+        PerResultOverride,
+    };
+
     struct DisplayPreferences {
         bool expandAlternateTitles = false;
-        bool showLowerTagTiers = false;
-        bool showImpliedTags = true;
+        QString minimumTagWeight = QStringLiteral("defining");
+        bool showImpliedTags = false;
         bool revealSpoilers = false;
         bool autoLoadArtwork = false;
         bool compactLayout = false;
@@ -132,18 +153,33 @@ public:
     QVariantList allTitles() const { return m_allTitles; }
     bool hasMoreTitles() const { return m_allTitles.size() > 1; }
     QVariantList visibleTags() const { return m_visibleTags; }
+    QVariantList visibleTagGroups() const { return m_visibleTagGroups; }
     int totalTagCount() const { return m_allTags.size(); }
-    int hiddenLowerTierCount() const { return m_hiddenLowerTierCount; }
+    int visibleTagCount() const { return m_visibleTags.size(); }
+    int hiddenByWeightCount() const { return m_hiddenByWeightCount; }
+    int hiddenLowerTierCount() const { return m_hiddenByWeightCount; }
     int hiddenImpliedCount() const { return m_hiddenImpliedCount; }
+    int totalImpliedCount() const { return m_totalImpliedCount; }
     int spoilerTagCount() const { return m_spoilerTagCount; }
+    int maskedSpoilerCount() const { return m_maskedSpoilerCount; }
+    int hiddenMatchesBelowWeightCount() const { return m_hiddenMatchesBelowWeightCount; }
+    QVariantMap weightTierCounts() const { return m_weightTierCounts; }
+    int selectedTagIndex() const { return m_selectedTagIndex; }
     QString selectedTagName() const { return m_selectedTagName; }
     QString selectedTagPath() const { return m_selectedTagPath; }
     QString selectedTagDescription() const { return m_selectedTagDescription; }
+    QString selectedTagMetaLine() const { return m_selectedTagMetaLine; }
+    QString selectedTagCategory() const { return m_selectedTagCategory; }
+    bool selectedTagIsSpoiler() const { return m_selectedTagIsSpoiler; }
+    bool selectedTagIsRevealed() const { return m_selectedTagIsRevealed; }
+    bool selectedTagCanRemask() const { return m_selectedTagIsSpoiler && m_selectedTagIsRevealed && !m_prefs.revealSpoilers; }
     bool hasRawSources() const { return !m_rawSources.isEmpty(); }
 
     bool expandAlternateTitles() const { return m_prefs.expandAlternateTitles; }
     void setExpandAlternateTitles(bool value);
-    bool showLowerTagTiers() const { return m_prefs.showLowerTagTiers; }
+    QString minimumTagWeight() const { return m_prefs.minimumTagWeight; }
+    void setMinimumTagWeight(const QString &value);
+    bool showLowerTagTiers() const { return m_prefs.minimumTagWeight == QLatin1String("all"); }
     void setShowLowerTagTiers(bool value);
     bool showImpliedTags() const { return m_prefs.showImpliedTags; }
     void setShowImpliedTags(bool value);
@@ -175,6 +211,8 @@ public:
     Q_INVOKABLE void toggleSpoilerTag(int index);
     Q_INVOKABLE void peekSpoilerTag(int index, bool active);
     Q_INVOKABLE void selectTag(int index);
+    Q_INVOKABLE void clearSelectedTag();
+    Q_INVOKABLE void filterByCategory(const QString &category);
     Q_INVOKABLE void loadArtwork();
     Q_INVOKABLE void clearArtwork();
     Q_INVOKABLE void openCanonicalSource();
@@ -183,12 +221,15 @@ public:
     Q_INVOKABLE void openAllTitlesDialog();
     Q_INVOKABLE void saveAsProviderDefault();
     Q_INVOKABLE void saveAsGlobalDefault();
+    Q_INVOKABLE void clearProviderDefault();
     Q_INVOKABLE void resetPerResultOverrides();
 
     QString renderFallbackHtml() const;
 
     // Test hook to inspect weight ranking & artwork decoding deterministically without HTTP.
     static int weightTierRank(const QString &weightText);
+    static QString normalizeMinimumWeight(const QString &weightText);
+    static int minimumWeightThresholdRank(const QString &threshold);
     bool setArtworkImageDataForTesting(const QByteArray &imageBytes);
 
 signals:
@@ -203,14 +244,19 @@ signals:
 private:
     struct ParsedTag {
         int id = 0;
+        int parentId = 0;
+        int level = 0;
+        int seriesCount = 0;
         QString name;
         QString namePath;
+        QString rootCategory;
+        QString subPath;
         QString weightLabel;
         int weightRank = 0;
         bool isGenre = false;
         bool isSpoiler = false;
         bool isExplicit = true;
-        QString impliedByText;
+        QStringList impliedByIds;
         QString contentRating;
         QString description;
         bool userRevealed = false;
@@ -218,6 +264,8 @@ private:
     };
 
     void rebuildVisibleTags();
+    void updateSelectedTagDetails();
+    QString resolveImpliedByText(const ParsedTag &tag) const;
     void applyPerResultOverride();
     void abortArtworkReply();
     void updatePreferenceScopeNote();
@@ -255,18 +303,29 @@ private:
     QVariantList m_allTitles;
 
     QList<ParsedTag> m_allTags;
+    QHash<int, int> m_tagIndexById;
     QVariantList m_visibleTags;
-    int m_hiddenLowerTierCount = 0;
+    QVariantList m_visibleTagGroups;
+    QVariantMap m_weightTierCounts;
+    int m_hiddenByWeightCount = 0;
     int m_hiddenImpliedCount = 0;
+    int m_totalImpliedCount = 0;
     int m_spoilerTagCount = 0;
+    int m_maskedSpoilerCount = 0;
+    int m_hiddenMatchesBelowWeightCount = 0;
+    int m_selectedTagIndex = -1;
     QString m_selectedTagName;
     QString m_selectedTagPath;
     QString m_selectedTagDescription;
+    QString m_selectedTagMetaLine;
+    QString m_selectedTagCategory;
+    bool m_selectedTagIsSpoiler = false;
+    bool m_selectedTagIsRevealed = false;
     QString m_tagFilterText;
     QString m_tagFilterMode = QStringLiteral("all");
 
     DisplayPreferences m_prefs;
-    bool m_hasPerResultOverride = false;
+    PreferenceScope m_preferenceScope = PreferenceScope::BuiltInDefault;
     QString m_preferenceScopeNote;
     QString m_statusFeedback;
 

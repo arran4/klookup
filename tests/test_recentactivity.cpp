@@ -6,6 +6,7 @@
 #include <KConfigGroup>
 #include <QAbstractButton>
 #include <QCheckBox>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QJsonDocument>
@@ -334,8 +335,10 @@ private slots:
     {
         const auto config = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
         KConfigGroup group(config, QStringLiteral("RecentActivity"));
+        const QString recentTs = QDateTime::currentDateTimeUtc().addDays(-1).toString(Qt::ISODateWithMs);
         const QString legacyEntry = QStringLiteral(
-            R"({"key":"legacy-key-123","kind":0,"title":"legacy search","query":"legacy search","snippet":"","source":"Explicit lookup","resultId":"","url":"","timestamp":"2026-11-01T12:00:00.000Z","clipboard":false})");
+            R"({"key":"legacy-key-123","kind":0,"title":"legacy search","query":"legacy search","snippet":"","source":"Explicit lookup","resultId":"","url":"","timestamp":"%1","clipboard":false})")
+                                        .arg(recentTs);
         group.writeEntry(QStringLiteral("Items"), QStringList{legacyEntry});
         config->sync();
 

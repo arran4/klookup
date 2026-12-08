@@ -6,7 +6,12 @@
 
 bool ProviderDefaults::enabled(const QString &id)
 {
-    return id != QLatin1String("cheapshark") && id != QLatin1String("duckduckgo") && id != QLatin1String("localdocs");
+#ifndef KLOOKUP_HAS_QML_MANGABAKA
+    if (id == QLatin1String("mangabaka_experimental"))
+        return false;
+#endif
+    return id != QLatin1String("cheapshark") && id != QLatin1String("duckduckgo") &&
+           id != QLatin1String("localdocs");
 }
 
 bool ProviderDefaults::enabled(const KConfigGroup &settings, const QString &id)
@@ -22,5 +27,12 @@ QString ProviderDefaults::reason(const QString &id)
         return i18n("DuckDuckGo Instant Answer API (encyclopedic abstracts, definitions, and related topics; not full web search). Enable to include this source in searches.");
     if (id == QLatin1String("localdocs"))
         return i18n("Offline local documentation directories (.md, .html, .txt); configure scan roots and enable.");
+    if (id == QLatin1String("mangabaka_experimental")) {
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        return i18n("Experimental QML presentation for MangaBaka; disable independently if not wanted.");
+#else
+        return i18n("Experimental MangaBaka presentation (Qt Quick unavailable); enable to use the HTML fallback.");
+#endif
+    }
     return {};
 }

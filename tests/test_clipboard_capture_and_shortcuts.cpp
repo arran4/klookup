@@ -383,8 +383,9 @@ private slots:
         window.refreshDashboardScopes();
         auto *category = window.m_dashboard->findChild<QToolButton *>(QStringLiteral("scopeTag_topic:general"));
         QVERIFY(category);
-        QVERIFY(!category->actions().isEmpty());
-        category->actions().first()->trigger();
+        auto *pin = category->findChild<QAction *>(QStringLiteral("pinScope"));
+        QVERIFY(pin);
+        pin->trigger();
         const auto pinned = window.m_dashboard->selectedScope();
         QVERIFY(pinned.restricted && pinned.includes(prov->id()));
 

@@ -7,6 +7,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QStyleHints>
@@ -34,11 +35,18 @@ public:
         setFocusPolicy(Qt::StrongFocus);
         setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         setIconSize(QSize(12, 12));
-        setContextMenuPolicy(Qt::ActionsContextMenu);
-        pinAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Space));
-        pinAction->setShortcutContext(Qt::WidgetShortcut);
-        pinAction->setAutoRepeat(false);
-        addAction(pinAction);
+        auto *shortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Space), this);
+        shortcut->setContext(Qt::WidgetShortcut);
+        shortcut->setAutoRepeat(false);
+        connect(shortcut, &QShortcut::activated, pinAction, &QAction::trigger);
+
+        pinAction->setObjectName(QStringLiteral("pinScope"));
+        auto *menu = new QMenu(this);
+        menu->addAction(pinAction);
+        setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(this, &QWidget::customContextMenuRequested, menu, [this, menu](const QPoint &position) {
+            menu->popup(mapToGlobal(position));
+        });
 
         m_hold.setSingleShot(true);
         connect(&m_hold, &QTimer::timeout, this, [this] {

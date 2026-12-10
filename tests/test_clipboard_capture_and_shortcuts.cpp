@@ -6,6 +6,7 @@
 #include "../src/mainwindow.h"
 #include "../src/searchdashboard.h"
 #include "../src/searchtab.h"
+#include "../src/searchwindow.h"
 #include "../src/settingsdialog.h"
 #include <KActionCollection>
 #include <KConfig>
@@ -25,7 +26,9 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QtTest>
+#include <memory>
 
 class ClipboardCaptureAndShortcutsTest : public QObject
 {
@@ -357,11 +360,9 @@ private slots:
         window.processClipboardText(QString(30, QLatin1Char('a')), true);
         QCOMPARE(tabs->count(), before);
 
-        // Passing an arbitrary restricted scope must intersect with policy (unapproved online sources excluded).
-        auto *onlineMock = new QObject();
+        // A pinned scope still intersects the automatic disclosure policy.
         ProviderClassification onlineCls;
         onlineCls.facets = {QStringLiteral("topic:general")};
-        delete onlineMock;
         struct LocalOnlineMock : public SearchProvider {
             int searches = 0;
             using SearchProvider::SearchProvider;
@@ -377,12 +378,39 @@ private slots:
         auto *prov = new LocalOnlineMock(&window);
         prov->setClassification(onlineCls);
         prov->setEnabled(true);
+        for (auto *existing : std::as_const(window.m_providers))
+            existing->setEnabled(false);
         window.m_providers.append(prov);
+        window.refreshDashboardScopes();
+        auto *category = window.m_dashboard->findChild<QToolButton *>(QStringLiteral("scopeTag_topic:general"));
+        QVERIFY(category);
+        auto *pin = category->findChild<QAction *>(QStringLiteral("pinScope"));
+        QVERIFY(pin);
+        pin->trigger();
+        const auto pinned = window.m_dashboard->selectedScope();
+        QVERIFY(pinned.restricted && pinned.includes(prov->id()));
+
         const int beforeAuto = tabs->count();
-        window.performAutomaticLookup(QStringLiteral("scoped bypass attempt"), QueryScope::only({QStringLiteral("unapproved_online")}));
+        window.performAutomaticLookup(QStringLiteral("automatic pinned scope"), pinned);
         QCoreApplication::processEvents();
         QCOMPARE(tabs->count(), beforeAuto + 1);
         QCOMPARE(prov->searches, 0);
+
+        window.m_dashboard->prepareQuery(QStringLiteral("explicit pinned scope"));
+        auto *search = window.m_dashboard->findChild<QToolButton *>(QStringLiteral("scopeSearch_topic:general"));
+        QVERIFY(search);
+        search->click();
+        QCOMPARE(prov->searches, 1);
+        QCOMPARE(window.m_dashboard->selectedScope(), pinned);
+
+        auto *newWindow = window.m_dashboard->findChild<QPushButton *>(QStringLiteral("searchNewWindow"));
+        QVERIFY(newWindow);
+        newWindow->click();
+        QCOMPARE(prov->searches, 2);
+        QCOMPARE(window.searchWindows().size(), 1);
+        const std::unique_ptr<SearchWindow> detached(window.searchWindows().first());
+        QVERIFY(detached->searchTab()->hasProvider(prov->id()));
+        QCOMPARE(window.m_dashboard->selectedScope(), pinned);
 
         const QueryScope policyScope = window.automaticLookupScopeForPolicy(policy);
         QVERIFY(!policyScope.includes(QStringLiteral("unapproved_online")));

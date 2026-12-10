@@ -1,11 +1,17 @@
 #include "searchdashboard.h"
 #include "flowlayout.h"
 #include <KLocalizedString>
+#include <QAction>
 #include <QComboBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
+#include <QMouseEvent>
+#include <QStyleHints>
+#include <QTimer>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QToolButton>
@@ -13,6 +19,117 @@
 #include <QShortcut>
 #include <QStringListModel>
 #include <QVBoxLayout>
+
+namespace
+{
+
+class ScopeButton : public QToolButton
+{
+public:
+    explicit ScopeButton(QWidget *parent)
+        : QToolButton(parent)
+        , pinAction(new QAction(this))
+    {
+        setCheckable(true);
+        setAutoRaise(true);
+        setFocusPolicy(Qt::StrongFocus);
+        setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        setIconSize(QSize(12, 12));
+        auto *shortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Space), this);
+        shortcut->setContext(Qt::WidgetShortcut);
+        shortcut->setAutoRepeat(false);
+        connect(shortcut, &QShortcut::activated, pinAction, &QAction::trigger);
+
+        pinAction->setObjectName(QStringLiteral("pinScope"));
+        auto *menu = new QMenu(this);
+        menu->addAction(pinAction);
+        setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(this, &QWidget::customContextMenuRequested, menu, [this, menu](const QPoint &position) {
+            menu->popup(mapToGlobal(position));
+        });
+
+        m_hold.setSingleShot(true);
+        connect(&m_hold, &QTimer::timeout, this, [this] {
+            if (isDown()) {
+                m_held = true;
+                setDown(false);
+                pinAction->trigger();
+            }
+        });
+    }
+
+    void setPinned(bool pinned, const QString &label, int sourceCount)
+    {
+        m_pinned = pinned;
+        const auto pin = pinned ? QIcon::fromTheme(QStringLiteral("pin")) : QIcon();
+        setIcon(pin);
+        const QString text = i18n("%1 (%2)", label, sourceCount);
+        setText(pinned && pin.isNull() ? i18n("📌 %1", text) : text);
+        setAccessibleName(pinned ? i18n("%1, pinned search category", label) : i18n("%1 search category", label));
+        setToolTip(i18n("%1 (%2 sources). Click or press Space to select. Hold or press Ctrl+Space to pin or unpin.", label, sourceCount));
+        setAccessibleDescription(toolTip());
+        pinAction->setText(pinned ? i18n("Unpin %1", label) : i18n("Pin %1", label));
+    }
+
+    QAction *const pinAction;
+
+protected:
+    void nextCheckState() override
+    {
+        if (!m_pinned)
+            QToolButton::nextCheckState();
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        QToolButton::mousePressEvent(event);
+        if (event->button() == Qt::LeftButton) {
+            m_held = false;
+            m_pressPosition = event->position().toPoint();
+            if (isDown())
+                m_hold.start(QGuiApplication::styleHints()->mousePressAndHoldInterval());
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (m_held) {
+            event->accept();
+            return;
+        }
+        QToolButton::mouseMoveEvent(event);
+        if (!isDown() || (event->position().toPoint() - m_pressPosition).manhattanLength() >= QGuiApplication::styleHints()->startDragDistance())
+            m_hold.stop();
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton) {
+            m_hold.stop();
+            if (m_held) {
+                m_held = false;
+                event->accept();
+                return;
+            }
+        }
+        QToolButton::mouseReleaseEvent(event);
+    }
+
+    bool event(QEvent *event) override
+    {
+        if (event->type() == QEvent::UngrabMouse || event->type() == QEvent::Hide)
+            m_hold.stop();
+        return QToolButton::event(event);
+    }
+
+private:
+    QTimer m_hold;
+    QPoint m_pressPosition;
+    bool m_held = false;
+    bool m_pinned = false;
+};
+
+} // namespace
 
 SearchDashboard::SearchDashboard(QWidget *parent) : QWidget(parent), m_searchBar(new QLineEdit(this)), m_completer(new QCompleter(this))
 {
@@ -27,6 +144,7 @@ SearchDashboard::SearchDashboard(QWidget *parent) : QWidget(parent), m_searchBar
 
     auto *searchButtonsLayout = new QHBoxLayout;
     QPushButton *searchButton = new QPushButton(QStringLiteral("Search"), this);
+    searchButton->setObjectName(QStringLiteral("searchMain"));
     searchButton->setIcon(QIcon::fromTheme(QStringLiteral("edit-find")));
     QPushButton *searchNewWindowButton = new QPushButton(QStringLiteral("Search in New Window"), this);
     searchNewWindowButton->setObjectName(QStringLiteral("searchNewWindow"));
@@ -52,6 +170,7 @@ SearchDashboard::SearchDashboard(QWidget *parent) : QWidget(parent), m_searchBar
     m_clearScope->setToolTip(i18n("Reset to all enabled sources"));
     m_clearScope->setAccessibleName(i18n("Reset pre-query source scope"));
     m_clearScope->setAutoRaise(true);
+    m_clearScope->setFocusPolicy(Qt::StrongFocus);
     m_clearScope->setVisible(false);
     connect(m_clearScope, &QToolButton::clicked, this, &SearchDashboard::clearScopeSelection);
     scopeHeader->addWidget(m_clearScope);
@@ -136,7 +255,7 @@ SearchDashboard::SearchDashboard(QWidget *parent) : QWidget(parent), m_searchBar
             const QueryScope scope = selectedScope();
             emit searchInNewWindowScopedRequested(query, scope);
             emit searchInNewWindowRequested(query);
-            clearScopeSelection();
+            clearTemporaryScopes();
         }
     });
 }
@@ -192,20 +311,26 @@ QString SearchDashboard::currentQueryText() const
 
 void SearchDashboard::onSearchTriggered()
 {
-    QString query = m_searchBar->text().trimmed();
-    m_userEditedQuery = false;
-    if (!query.isEmpty()) {
-        m_history.removeAll(query);
-        m_history.prepend(query);
-        while (m_history.count() > 50) {
-            m_history.removeLast();
-        }
+    dispatchSearch(selectedScope(), true);
+}
 
-        m_completer->setModel(new QStringListModel(m_history, m_completer));
-        const QueryScope scope = selectedScope();
-        emit searchScopedRequested(query, scope);
+void SearchDashboard::dispatchSearch(const QueryScope &scope, bool ordinary)
+{
+    const QString query = m_searchBar->text().trimmed();
+    if (query.isEmpty())
+        return;
+
+    m_userEditedQuery = false;
+    m_history.removeAll(query);
+    m_history.prepend(query);
+    while (m_history.count() > 50)
+        m_history.removeLast();
+    m_completer->setModel(new QStringListModel(m_history, m_completer));
+
+    emit searchScopedRequested(query, scope);
+    if (ordinary) {
         emit searchRequested(query);
-        clearScopeSelection();
+        clearTemporaryScopes();
     }
 }
 
@@ -214,8 +339,7 @@ void SearchDashboard::setAvailableScopes(const QList<QPair<QString, ProviderClas
     m_availableSources = sources;
     if (m_scopeLayout) {
         while (QLayoutItem *item = m_scopeLayout->takeAt(0)) {
-            if (QWidget *w = item->widget())
-                w->deleteLater();
+            delete item->widget();
             delete item;
         }
     }
@@ -223,26 +347,31 @@ void SearchDashboard::setAvailableScopes(const QList<QPair<QString, ProviderClas
     m_selectedScopeFacets.clear();
 
     QMap<QString, int> facetCounts;
-    QMap<QString, QString> facetLabels;
+    QMap<QString, QString> facetLabels = m_pinnedScopes;
+    for (auto it = m_pinnedScopes.cbegin(); it != m_pinnedScopes.cend(); ++it)
+        facetCounts.insert(it.key(), 0);
     for (const auto &source : sources) {
         for (const QString &facet : source.second.facets) {
             facetCounts[facet] = facetCounts.value(facet, 0) + 1;
-            if (!facetLabels.contains(facet))
+            if (facetCounts.value(facet) == 1)
                 facetLabels.insert(facet, source.second.label(facet));
         }
     }
 
+    QWidget *previousControl = m_clearScope;
     for (auto it = facetCounts.cbegin(); it != facetCounts.cend(); ++it) {
         const QString &key = it.key();
         const int count = it.value();
         const QString labelText = facetLabels.value(key, key);
-        auto *button = new QToolButton(m_scopeWidget);
+        auto *pair = new QWidget(m_scopeWidget);
+        auto *row = new QHBoxLayout(pair);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(0);
+
+        auto *button = new ScopeButton(pair);
         button->setObjectName(QStringLiteral("scopeTag_") + key);
-        button->setText(i18n("%1 (%2)", labelText, count));
-        button->setCheckable(true);
-        button->setAutoRaise(true);
-        button->setToolTip(i18n("Limit this search to %1 (%2 sources)", labelText, count));
-        button->setAccessibleName(i18n("Limit search scope to %1", labelText));
+        button->setPinned(m_pinnedScopes.contains(key), labelText, count);
+        button->setChecked(m_pinnedScopes.contains(key));
         connect(button, &QToolButton::toggled, this, [this, key](bool checked) {
             if (checked)
                 m_selectedScopeFacets.insert(key);
@@ -250,9 +379,43 @@ void SearchDashboard::setAvailableScopes(const QList<QPair<QString, ProviderClas
                 m_selectedScopeFacets.remove(key);
             updateScopePreview();
         });
+        connect(button->pinAction, &QAction::triggered, this, [this, button, key, labelText, count] {
+            const bool pinned = !m_pinnedScopes.contains(key);
+            if (pinned) {
+                m_pinnedScopes.insert(key, labelText);
+                m_selectedScopeFacets.remove(key);
+            } else {
+                m_pinnedScopes.remove(key);
+                m_selectedScopeFacets.insert(key);
+            }
+            button->setPinned(pinned, labelText, count);
+            const QSignalBlocker block(button);
+            button->setChecked(true);
+            updateScopePreview();
+        });
+        row->addWidget(button);
         m_scopeButtons.insert(key, button);
-        if (m_scopeLayout)
-            m_scopeLayout->addWidget(button);
+
+        auto *search = new QToolButton(pair);
+        search->setObjectName(QStringLiteral("scopeSearch_") + key);
+        search->setAutoRaise(true);
+        search->setFocusPolicy(Qt::StrongFocus);
+        search->setIconSize(QSize(16, 16));
+        search->setIcon(QIcon::fromTheme(QStringLiteral("edit-find")));
+        if (search->icon().isNull()) {
+            search->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            search->setText(QStringLiteral("🔍"));
+        }
+        search->setAccessibleName(i18n("Search only %1", labelText));
+        search->setToolTip(search->accessibleName());
+        connect(search, &QToolButton::clicked, this, [this, key] {
+            dispatchSearch(QueryScope::only(sourceIdsForFacets({key})), false);
+        });
+        row->addWidget(search);
+        m_scopeLayout->addWidget(pair);
+        setTabOrder(previousControl, button);
+        setTabOrder(button, search);
+        previousControl = search;
     }
     if (m_scopeWidget)
         m_scopeWidget->setVisible(!m_scopeButtons.isEmpty());
@@ -261,18 +424,24 @@ void SearchDashboard::setAvailableScopes(const QList<QPair<QString, ProviderClas
 
 QueryScope SearchDashboard::selectedScope() const
 {
-    if (m_selectedScopeFacets.isEmpty())
+    if (m_selectedScopeFacets.isEmpty() && m_pinnedScopes.isEmpty())
         return QueryScope::all();
     return QueryScope::only(selectedSourceIds());
 }
 
 QSet<QString> SearchDashboard::selectedSourceIds() const
 {
-    if (m_selectedScopeFacets.isEmpty())
-        return {};
+    QSet<QString> facets = m_selectedScopeFacets;
+    for (auto it = m_pinnedScopes.cbegin(); it != m_pinnedScopes.cend(); ++it)
+        facets.insert(it.key());
+    return sourceIdsForFacets(facets);
+}
+
+QSet<QString> SearchDashboard::sourceIdsForFacets(const QSet<QString> &facets) const
+{
     QSet<QString> ids;
     for (const auto &source : m_availableSources) {
-        for (const QString &facet : m_selectedScopeFacets) {
+        for (const QString &facet : facets) {
             if (source.second.facets.contains(facet)) {
                 ids.insert(source.first);
                 break;
@@ -284,11 +453,19 @@ QSet<QString> SearchDashboard::selectedSourceIds() const
 
 void SearchDashboard::clearScopeSelection()
 {
-    m_selectedScopeFacets.clear();
-    for (auto *button : std::as_const(m_scopeButtons)) {
-        const QSignalBlocker block(button);
-        button->setChecked(false);
+    m_pinnedScopes.clear();
+    setAvailableScopes(m_availableSources);
+}
+
+void SearchDashboard::clearTemporaryScopes()
+{
+    for (const QString &facet : std::as_const(m_selectedScopeFacets)) {
+        if (auto *button = m_scopeButtons.value(facet)) {
+            const QSignalBlocker block(button);
+            button->setChecked(false);
+        }
     }
+    m_selectedScopeFacets.clear();
     updateScopePreview();
 }
 
@@ -297,7 +474,7 @@ void SearchDashboard::updateScopePreview()
     if (!m_scopePreview || !m_clearScope)
         return;
     const int total = m_availableSources.size();
-    if (m_selectedScopeFacets.isEmpty()) {
+    if (m_selectedScopeFacets.isEmpty() && m_pinnedScopes.isEmpty()) {
         m_scopePreview->setText(i18n("Scope: all %1 enabled sources (default)", total));
         m_clearScope->setVisible(false);
         return;

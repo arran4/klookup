@@ -64,6 +64,10 @@ private slots:
     void updateScopePreview();
 
 private:
+    void dispatchSearch(const QueryScope &scope, bool ordinary);
+    QSet<QString> sourceIdsForFacets(const QSet<QString> &facets) const;
+    void clearTemporaryScopes();
+
     QLineEdit *m_searchBar;
     bool m_userEditedQuery = false;
     QCompleter *m_completer;
@@ -76,6 +80,7 @@ private:
     QList<QPair<QString, ProviderClassification>> m_availableSources;
     QMap<QString, QToolButton *> m_scopeButtons;
     QSet<QString> m_selectedScopeFacets;
+    QMap<QString, QString> m_pinnedScopes;
     QWidget *m_recentSection;
     QListWidget *m_recentList;
     QLabel *m_recentEmpty;

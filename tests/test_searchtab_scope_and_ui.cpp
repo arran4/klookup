@@ -22,6 +22,7 @@
 #include <QTextBrowser>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <memory>
 
 namespace
 {
@@ -389,12 +390,12 @@ private slots:
         dashboard.show();
         auto *manga = dashboard.findChild<QToolButton *>(QStringLiteral("scopeTag_topic:manga"));
         QVERIFY(manga);
-        auto *touch = QTest::createTouchDevice();
+        const std::unique_ptr<QPointingDevice> touch(QTest::createTouchDevice());
         const QPoint center = manga->rect().center();
         QSignalSpy clicks(manga, &QToolButton::clicked);
-        QTest::touchEvent(manga, touch).press(0, center, manga);
+        QTest::touchEvent(manga, touch.get()).press(0, center, manga);
         QTRY_VERIFY(manga->accessibleName().contains(QStringLiteral("pinned")));
-        QTest::touchEvent(manga, touch).release(0, center, manga);
+        QTest::touchEvent(manga, touch.get()).release(0, center, manga);
         QCOMPARE(clicks.count(), 0);
         QVERIFY(manga->isChecked());
     }

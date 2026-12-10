@@ -28,6 +28,7 @@
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QtTest>
+#include <memory>
 
 class ClipboardCaptureAndShortcutsTest : public QObject
 {
@@ -407,7 +408,8 @@ private slots:
         newWindow->click();
         QCOMPARE(prov->searches, 2);
         QCOMPARE(window.searchWindows().size(), 1);
-        QVERIFY(window.searchWindows().first()->searchTab()->hasProvider(prov->id()));
+        const std::unique_ptr<SearchWindow> detached(window.searchWindows().first());
+        QVERIFY(detached->searchTab()->hasProvider(prov->id()));
         QCOMPARE(window.m_dashboard->selectedScope(), pinned);
 
         const QueryScope policyScope = window.automaticLookupScopeForPolicy(policy);

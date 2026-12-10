@@ -348,6 +348,171 @@ private slots:
         QVERIFY(dashboard.selectedSourceIds().isEmpty());
     }
 
+    void stickyGestureDoesNotClickOrDispatch()
+    {
+        SearchDashboard dashboard;
+        dashboard.setAvailableScopes({{QStringLiteral("mangadex"), ProviderClassification::builtin(QStringLiteral("mangadex"))}});
+        dashboard.show();
+        auto *manga = dashboard.findChild<QToolButton *>(QStringLiteral("scopeTag_topic:manga"));
+        QVERIFY(manga);
+        dashboard.prepareQuery(QStringLiteral("manga"));
+        QSignalSpy clicks(manga, &QToolButton::clicked);
+        QSignalSpy searches(&dashboard, &SearchDashboard::searchScopedRequested);
+
+        QTest::mouseClick(manga, Qt::LeftButton);
+        QVERIFY(manga->isChecked());
+        QTest::mouseClick(manga, Qt::LeftButton);
+        QVERIFY(!manga->isChecked());
+        QCOMPARE(clicks.count(), 2);
+
+        QTest::mousePress(manga, Qt::LeftButton);
+        QTRY_VERIFY(manga->accessibleName().contains(QStringLiteral("pinned")));
+        QVERIFY(manga->isChecked());
+        QTest::mouseRelease(manga, Qt::LeftButton);
+        QCOMPARE(clicks.count(), 2);
+        QVERIFY(manga->isChecked());
+
+        QTest::mousePress(manga, Qt::LeftButton);
+        QTRY_VERIFY(!manga->accessibleName().contains(QStringLiteral("pinned")));
+        QTest::mouseRelease(manga, Qt::LeftButton);
+        QCOMPARE(clicks.count(), 2);
+        QVERIFY(manga->isChecked()); // Unpinning leaves a temporary selection.
+        QTest::keyClick(manga, Qt::Key_Space);
+        QVERIFY(!manga->isChecked());
+        QCOMPARE(searches.count(), 0);
+    }
+
+    void touchHoldPinsWithoutClicking()
+    {
+        SearchDashboard dashboard;
+        dashboard.setAvailableScopes({{QStringLiteral("mangadex"), ProviderClassification::builtin(QStringLiteral("mangadex"))}});
+        dashboard.show();
+        auto *manga = dashboard.findChild<QToolButton *>(QStringLiteral("scopeTag_topic:manga"));
+        QVERIFY(manga);
+        auto *touch = QTest::createTouchDevice();
+        const QPoint center = manga->rect().center();
+        QSignalSpy clicks(manga, &QToolButton::clicked);
+        QTest::touchEvent(manga, touch).press(0, center, manga);
+        QTRY_VERIFY(manga->accessibleName().contains(QStringLiteral("pinned")));
+        QTest::touchEvent(manga, touch).release(0, center, manga);
+        QCOMPARE(clicks.count(), 0);
+        QVERIFY(manga->isChecked());
+    }
+
+    void stickyUnionExclusiveAndDetachedRequests()
+    {
+        const auto wiki = QStringLiteral("wikipedia");
+        const auto software = QStringLiteral("github");
+        const auto manga = QStringLiteral("mangadex");
+        const QList<QPair<QString, ProviderClassification>> sources{
+            {wiki, ProviderClassification::builtin(wiki)},
+            {software, ProviderClassification::builtin(software)},
+            {manga, ProviderClassification::builtin(manga)},
+        };
+
+        SearchDashboard dashboard;
+        dashboard.setAvailableScopes(sources);
+        dashboard.resize(320, 600);
+        dashboard.show();
+        const auto category = [&dashboard](const QString &facet) {
+            return dashboard.findChild<QToolButton *>(QStringLiteral("scopeTag_") + facet);
+        };
+        const auto exclusive = [&dashboard](const QString &facet) {
+            return dashboard.findChild<QToolButton *>(QStringLiteral("scopeSearch_") + facet);
+        };
+        const auto mangaFacet = QStringLiteral("topic:manga");
+        const auto softwareFacet = QStringLiteral("topic:software");
+        auto *mangaCategory = category(mangaFacet);
+        auto *softwareCategory = category(softwareFacet);
+        auto *generalCategory = category(QStringLiteral("audience:general"));
+        auto *searchManga = exclusive(mangaFacet);
+        auto *mainSearch = dashboard.findChild<QPushButton *>(QStringLiteral("searchMain"));
+        auto *newWindow = dashboard.findChild<QPushButton *>(QStringLiteral("searchNewWindow"));
+        auto *bar = dashboard.findChild<QLineEdit *>();
+        QVERIFY(mangaCategory && softwareCategory && generalCategory && searchManga && mainSearch && newWindow && bar);
+        QVERIFY(!searchManga->accessibleName().isEmpty() && !searchManga->toolTip().isEmpty());
+        QCOMPARE(searchManga->parentWidget(), mangaCategory->parentWidget());
+
+        int wikiCalls = 0, softwareCalls = 0, mangaCalls = 0;
+        CountingScopeProvider wikiProvider(wiki, wiki, sources[0].second, &wikiCalls);
+        CountingScopeProvider softwareProvider(software, software, sources[1].second, &softwareCalls);
+        CountingScopeProvider mangaProvider(manga, manga, sources[2].second, &mangaCalls);
+        const QList<SearchProvider *> providers{&wikiProvider, &softwareProvider, &mangaProvider};
+        const auto dispatch = [&providers](const QString &query, const QueryScope &scope) {
+            SearchWindow window(query, providers, nullptr, nullptr, scope);
+        };
+        connect(&dashboard, &SearchDashboard::searchScopedRequested, &dashboard, dispatch);
+        connect(&dashboard, &SearchDashboard::searchInNewWindowScopedRequested, &dashboard, dispatch);
+        QSignalSpy searches(&dashboard, &SearchDashboard::searchScopedRequested);
+        QSignalSpy detached(&dashboard, &SearchDashboard::searchInNewWindowScopedRequested);
+
+        mangaCategory->setFocus();
+        QTest::keyClick(mangaCategory, Qt::Key_Space, Qt::ControlModifier);
+        softwareCategory->setFocus();
+        QTest::keyClick(softwareCategory, Qt::Key_Space, Qt::ControlModifier);
+        generalCategory->click();
+        const QSet<QString> allSelected{wiki, software, manga};
+        const QSet<QString> pins{software, manga};
+        QCOMPARE(dashboard.selectedSourceIds(), allSelected);
+
+        bar->setText(QStringLiteral("   "));
+        QTest::keyClick(bar, Qt::Key_Return);
+        searchManga->click();
+        newWindow->click();
+        QCOMPARE(searches.count(), 0);
+        QCOMPARE(detached.count(), 0);
+        QCOMPARE(dashboard.selectedSourceIds(), allSelected);
+
+        bar->setText(QStringLiteral("query"));
+        mangaCategory->setFocus();
+        QTest::keyClick(mangaCategory, Qt::Key_Tab);
+        QVERIFY(searchManga->hasFocus());
+        QTest::keyClick(searchManga, Qt::Key_Space);
+        QCOMPARE(searches.count(), 1);
+        QCOMPARE(mangaCalls, 1);
+        QCOMPARE(softwareCalls, 0);
+        QCOMPARE(wikiCalls, 0);
+        QCOMPARE(dashboard.selectedSourceIds(), allSelected);
+
+        QTest::keyClick(bar, Qt::Key_Return);
+        QCOMPARE(searches.count(), 2);
+        QCOMPARE(mangaCalls, 2);
+        QCOMPARE(softwareCalls, 1);
+        QCOMPARE(wikiCalls, 1);
+        QCOMPARE(dashboard.selectedSourceIds(), pins);
+        QVERIFY(!generalCategory->isChecked() && mangaCategory->isChecked() && softwareCategory->isChecked());
+
+        generalCategory->click();
+        newWindow->click();
+        QCOMPARE(detached.count(), 1);
+        QCOMPARE(mangaCalls, 3);
+        QCOMPARE(softwareCalls, 2);
+        QCOMPARE(wikiCalls, 2);
+        QCOMPARE(dashboard.selectedSourceIds(), pins);
+
+        dashboard.setAvailableScopes({sources[0]});
+        QCOMPARE(dashboard.selectedScope(), QueryScope::only({}));
+        QVERIFY(category(mangaFacet)->isChecked());
+        exclusive(mangaFacet)->click();
+        mainSearch->click();
+        QCOMPARE(searches.count(), 4);
+        QCOMPARE(mangaCalls, 3);
+        QCOMPARE(softwareCalls, 2);
+        QCOMPARE(wikiCalls, 2);
+
+        dashboard.setAvailableScopes(sources);
+        QCOMPARE(dashboard.selectedSourceIds(), pins);
+        auto *reset = dashboard.findChild<QToolButton *>(QStringLiteral("clearPreQueryScope"));
+        QVERIFY(reset && reset->isVisible());
+        reset->click();
+        QCOMPARE(dashboard.selectedScope(), QueryScope::all());
+        QVERIFY(!category(mangaFacet)->isChecked() && !category(softwareFacet)->isChecked());
+
+        SearchDashboard freshDashboard;
+        freshDashboard.setAvailableScopes(sources);
+        QCOMPARE(freshDashboard.selectedScope(), QueryScope::all());
+    }
+
     void testExplicitEmptyScopeMeansZeroProviders()
     {
         int wikiCalls = 0;

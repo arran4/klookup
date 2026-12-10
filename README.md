@@ -102,6 +102,7 @@ Each provider has its own catalogue and matching rules. Searching a topic does n
 
 - Start a **new search** to preserve your earlier query in another tab.
 - Choose **Search in New Window** from the dashboard to work with two searches side by side.
+- Click a category to scope the next search, or hold it (Ctrl+Space with focus) to pin or unpin it for this session. Search and Search in New Window use all selected categories and clear temporary selections. A category’s magnifying glass searches only that category and keeps your selections. Use × beside the scope preview to reset all selections.
 - Right-click an existing search tab to open that search in its own window.
 - Use **Open Details in New Window** for a selected result you want to leave visible.
 - Return to recent searches or viewed results through the dashboard's **Recent activity** area, when enabled.

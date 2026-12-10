@@ -414,6 +414,7 @@ private slots:
         dashboard.setAvailableScopes(sources);
         dashboard.resize(320, 600);
         dashboard.show();
+        QVERIFY(QTest::qWaitForWindowActive(&dashboard));
         const auto category = [&dashboard](const QString &facet) {
             return dashboard.findChild<QToolButton *>(QStringLiteral("scopeTag_") + facet);
         };
@@ -465,8 +466,9 @@ private slots:
 
         bar->setText(QStringLiteral("query"));
         mangaCategory->setFocus();
+        QVERIFY(mangaCategory->hasFocus());
         QTest::keyClick(mangaCategory, Qt::Key_Tab);
-        QVERIFY(searchManga->hasFocus());
+        QCOMPARE(QApplication::focusWidget(), searchManga);
         QTest::keyClick(searchManga, Qt::Key_Space);
         QCOMPARE(searches.count(), 1);
         QCOMPARE(mangaCalls, 1);
@@ -502,15 +504,15 @@ private slots:
 
         dashboard.setAvailableScopes(sources);
         QCOMPARE(dashboard.selectedSourceIds(), pins);
+        SearchDashboard freshDashboard;
+        freshDashboard.setAvailableScopes(sources);
+        QCOMPARE(freshDashboard.selectedScope(), QueryScope::all());
+
         auto *reset = dashboard.findChild<QToolButton *>(QStringLiteral("clearPreQueryScope"));
         QVERIFY(reset && reset->isVisible());
         reset->click();
         QCOMPARE(dashboard.selectedScope(), QueryScope::all());
         QVERIFY(!category(mangaFacet)->isChecked() && !category(softwareFacet)->isChecked());
-
-        SearchDashboard freshDashboard;
-        freshDashboard.setAvailableScopes(sources);
-        QCOMPARE(freshDashboard.selectedScope(), QueryScope::all());
     }
 
     void testExplicitEmptyScopeMeansZeroProviders()

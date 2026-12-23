@@ -10,7 +10,7 @@ Find encyclopaedia articles, books, software projects, films, shows, music, anim
 
 KLookup is designed around **focused lookups**: rather than trying to become another browser or a full web search engine, it asks dedicated information sources for relevant results and presents them together.
 
-> **Project status:** [v0.1.1](https://github.com/arran4/klookup/releases/tag/v0.1.1) is published, including a Linux amd64 archive alongside source builds. See [Planned improvements](#planned-improvements) for future roadmap proposals.
+> **Downloads:** See the [latest release](https://github.com/arran4/klookup/releases/latest) for Linux amd64 binaries and source archives. See [Planned improvements](#planned-improvements) for future proposals.
 
 ## At a glance
 

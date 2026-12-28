@@ -12,7 +12,15 @@ ScrollView {
     id: root
     objectName: "mangaBakaExperimentalRoot"
     contentWidth: availableWidth
+    contentHeight: detailColumn.implicitHeight + 24
     clip: true
+    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+    ScrollBar.vertical.policy: ScrollBar.AsNeeded
+    ScrollBar.vertical.interactive: true
+
+    background: Rectangle {
+        color: mangaModel ? mangaModel.colorWindow : "#ffffff"
+    }
 
     component ThemedButton : Button {
         id: tb
@@ -48,14 +56,11 @@ ScrollView {
         }
     }
 
-    Rectangle {
-        anchors.fill: parent
-        color: mangaModel ? mangaModel.colorWindow : "#ffffff"
-        z: -1
-    }
-
     ColumnLayout {
-        width: Math.max(240, root.availableWidth - 24)
+        id: detailColumn
+        objectName: "mangaBakaDetailColumn"
+        width: Math.max(0, root.availableWidth - 24)
+        height: implicitHeight
         x: 12
         y: 12
         spacing: mangaModel && mangaModel.compactLayout ? 8 : 12
@@ -873,6 +878,7 @@ ScrollView {
 
         // Attribution footer
         Label {
+            objectName: "mangaBakaAttributionFooter"
             Layout.fillWidth: true
             text: qsTr("Data provided by MangaBaka and upstream sources; third-party terms apply.")
             font.pixelSize: 11

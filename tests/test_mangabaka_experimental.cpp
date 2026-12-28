@@ -772,6 +772,47 @@ private slots:
         }
     }
 
+    void testExperimentalDetailScrollsToFooter()
+    {
+#ifndef KLOOKUP_HAS_QML_MANGABAKA
+        QSKIP("Qt Quick presentation is not built");
+#else
+        HookedMangaBakaExperimental provider;
+        provider.mockNam->nextBody = realApiV2RichSeriesJson();
+        QSignalSpy spy(&provider, &SearchProvider::detailsCompleted);
+        provider.requestDetails(QStringLiteral("1995"), QString(), 9);
+        QTRY_COMPARE(spy.count(), 1);
+        const auto details = spy.first().at(1).value<SearchDetails>();
+        MangaBakaExperimentalWidget widget;
+        widget.resize(440, 260);
+        widget.setResult(details.result, details.metadata, details.content, QStringLiteral("MangaBaka Experimental"));
+        widget.show();
+        QVERIFY2(widget.isUsingQml(), qPrintable(widget.qmlErrors().join(QLatin1Char('\n'))));
+        auto *quick = widget.findChild<QQuickWidget *>(QStringLiteral("mangaBakaExperimentalQuickView"));
+        QVERIFY(quick && quick->rootObject());
+        auto *root = quick->rootObject();
+        auto *column = root->findChild<QQuickItem *>(QStringLiteral("mangaBakaDetailColumn"));
+        auto *footer = root->findChild<QQuickItem *>(QStringLiteral("mangaBakaAttributionFooter"));
+        QVERIFY(column && footer);
+        auto *viewport = root->property("contentItem").value<QQuickItem *>();
+        QVERIFY(viewport);
+        QTRY_VERIFY(viewport->height() > 0 && column->implicitHeight() > viewport->height());
+        QTRY_VERIFY(qAbs(root->property("contentHeight").toReal() - (column->implicitHeight() + 24)) < 1);
+        const qreal end = viewport->property("originY").toReal() + root->property("contentHeight").toReal() - viewport->height();
+        QVERIFY(end > viewport->property("originY").toReal());
+        QVERIFY(viewport->setProperty("contentY", end));
+        QTRY_VERIFY(footer->mapToItem(viewport, QPointF(0, footer->height())).y() <= viewport->height() + 1);
+        QVERIFY(footer->mapToItem(viewport, QPointF(0, 0)).y() >= 0);
+
+        // On widening the viewport the vertical extent is recomputed from the
+        // wrapping layout, not frozen at the initial or background size.
+        widget.resize(900, 400);
+        QTRY_VERIFY(quick->width() >= 850);
+        QTRY_VERIFY(qAbs(root->property("contentHeight").toReal() - (column->implicitHeight() + 24)) < 1);
+        QTRY_VERIFY(qAbs(root->property("contentWidth").toReal() - root->property("availableWidth").toReal()) < 1);
+#endif
+    }
+
     void testSharedCacheCoalescingCancellationTtlAndBounds()
     {
         HookedMangaBaka standard;

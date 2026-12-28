@@ -35,6 +35,7 @@ add_library(klookup_core STATIC
     globalshortcuts.cpp
     autostartmanager.cpp
     presentationpolicy.cpp
+    providermappers.cpp
     structuredpresentationmodel.cpp
     providerpresentationwidget.cpp
     mangabakaexperimentalmodel.cpp
@@ -47,6 +48,9 @@ if(KLOOKUP_HAS_QML_MANGABAKA)
         OUTPUT_TARGETS klookup_mangabaka_qml_resource_targets
         FILES
             qml/MangaBakaExperimentalView.qml
+            qml/MangaDexView.qml
+            qml/MangaUpdatesView.qml
+            qml/AnimeDetailView.qml
             qml/components/qmldir
             qml/components/DetailScrollPage.qml
             qml/components/ThemedButton.qml

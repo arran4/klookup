@@ -136,12 +136,22 @@ void ProviderMangaDex::requestDetails(const QString &resultId, const QString &to
         q.addQueryItem(QStringLiteral("includes[]"), include);
     url.setQuery(q);
     ProviderRequest::getJson(this, m_nam, m_detailReply, url, requestId, [this, resultId, requestId](const QJsonObject &root) {
-        const auto result = parseResult(root.value(QStringLiteral("data")).toObject());
+        const QJsonObject dataObj = root.value(QStringLiteral("data")).toObject();
+        auto result = parseResult(dataObj);
         if (result.id != resultId) {
             ProviderRequest::fail(this, requestId, QStringLiteral("Malformed detail response: result identity mismatch"));
             return;
         }
-        emit detailsCompleted(requestId, SearchDetails{result, QString(), parseMetadata(root.value(QStringLiteral("data")).toObject())});
+        result.additionalData.insert(QStringLiteral("rawSources"), QVariantList{
+            QVariantMap{
+                {QStringLiteral("id"), QStringLiteral("mangadex_json")},
+                {QStringLiteral("label"), QStringLiteral("MangaDex API JSON")},
+                {QStringLiteral("mimeType"), QStringLiteral("application/json")},
+                {QStringLiteral("provenance"), result.url},
+                {QStringLiteral("content"), QString::fromUtf8(QJsonDocument(dataObj).toJson(QJsonDocument::Indented))}
+            }
+        });
+        emit detailsCompleted(requestId, SearchDetails{result, QString(), parseMetadata(dataObj)});
     });
 }
 

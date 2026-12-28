@@ -297,6 +297,165 @@ private slots:
         QVERIFY(!host.isUsingQml());
 #endif
     }
+
+    void testBatch1AnimeMangaViews()
+    {
+        PresentationPolicy::setExperimentalEnabled(true);
+
+        // 1. MangaDex rich metadata with localized synopses, grouped tags, creators, unsafe link & HTML injection
+        {
+            SearchResult res;
+            res.id = QStringLiteral("md-1");
+            res.title = QStringLiteral("Sample MangaDex Series");
+            res.url = QStringLiteral("https://mangadex.org/title/md-1");
+            res.type = QStringLiteral("manga");
+            ResultMetadata md;
+            md.sections.append(MetadataNode{QStringLiteral("Series"), {}, {
+                {QStringLiteral("Status"), {{QStringLiteral("ongoing"), {}, MetadataValue::Kind::Text}}, {}},
+                {QStringLiteral("Year"), {{QStringLiteral("2021"), {}, MetadataValue::Kind::Text}}, {}},
+                {QStringLiteral("Content rating"), {{QStringLiteral("safe"), {}, MetadataValue::Kind::Text}}, {}},
+            }});
+            md.sections.append(MetadataNode{QStringLiteral("Localized synopses"), {}, {
+                {QStringLiteral("en"), {{QStringLiteral("English <script>alert(1)</script> synopsis.")}, }, {}},
+                {QStringLiteral("ja"), {{QStringLiteral("日本語あらすじ。")}, }, {}},
+            }});
+            md.sections.append(MetadataNode{QStringLiteral("Tags"), {}, {
+                {QStringLiteral("genre"), {}, {{QStringLiteral("Fantasy"), {}, {}}}},
+                {QStringLiteral("theme"), {}, {{QStringLiteral("Magic"), {}, {}}}},
+            }});
+            md.sections.append(MetadataNode{QStringLiteral("Creators and related records"), {}, {
+                {QStringLiteral("author"), {{QStringLiteral("Alice Writer"), {}, MetadataValue::Kind::Text}}, {}},
+            }});
+            md.sections.append(MetadataNode{QStringLiteral("Sources and links"), {}, {
+                {QStringLiteral("Cover image"), {{QStringLiteral("Cover"), QUrl(QStringLiteral("https://uploads.mangadex.org/covers/md-1/a.256.jpg")), MetadataValue::Kind::Image}}, {}},
+                {QStringLiteral("Unsafe"), {{QStringLiteral("Bad"), QUrl(QStringLiteral("javascript:alert(1)")), MetadataValue::Kind::Link}}, {}},
+            }});
+
+            ProviderPresentationWidget host;
+            host.resize(640, 480);
+            host.setResult(QStringLiteral("mangadex"), res, md, {}, QStringLiteral("MangaDex"), true);
+            host.show();
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+            QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+            QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("hidden"));
+            QVERIFY(host.structuredModel()->externalLinks().size() == 1); // unsafe link stripped, cover excluded
+            QVERIFY(host.structuredModel()->description().contains(QStringLiteral("<script>")));
+            host.setPalette(makePalette(true));
+            QCoreApplication::processEvents();
+            QTest::qWait(25);
+            QVERIFY(host.grab().toImage().pixelColor(2, 2).lightness() < 80);
+#else
+            QVERIFY(!host.isUsingQml());
+#endif
+        }
+
+        // 2. MangaUpdates rich + sparse
+        {
+            SearchResult res;
+            res.id = QStringLiteral("mu-1");
+            res.title = QStringLiteral("MU Series");
+            res.url = QStringLiteral("https://www.mangaupdates.com/series.html?id=mu-1");
+            res.additionalData = QVariantMap{
+                {QStringLiteral("year"), QStringLiteral("2019")},
+                {QStringLiteral("rating"), 8.42},
+                {QStringLiteral("rating_votes"), 1200},
+                {QStringLiteral("rank"), 42},
+                {QStringLiteral("latest_chapter"), 99},
+                {QStringLiteral("format"), QStringLiteral("Manga")},
+                {QStringLiteral("full_description"), QStringLiteral("Complete MU synopsis text.")},
+                {QStringLiteral("genres"), QStringList{QStringLiteral("Action"), QStringLiteral("Sci-Fi")}},
+                {QStringLiteral("categories"), QStringList{QStringLiteral("Mecha")}},
+                {QStringLiteral("cover_url"), QStringLiteral("http://insecure.example/mu.jpg")}, // non-HTTPS blocked
+            };
+            ProviderPresentationWidget host;
+            host.resize(640, 480);
+            host.setResult(QStringLiteral("mangaupdates"), res, {}, {}, QStringLiteral("MangaUpdates"), true);
+            host.show();
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+            QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+            QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("none")); // HTTP cover rejected
+            QCOMPARE(host.structuredModel()->description(), QStringLiteral("Complete MU synopsis text."));
+#endif
+        }
+
+        // 3. MyAnimeList + AniList (shared AnimeDetailView with warning banner)
+        {
+            SearchResult mal;
+            mal.id = QStringLiteral("5114");
+            mal.title = QStringLiteral("Fullmetal Alchemist: Brotherhood");
+            mal.url = QStringLiteral("https://myanimelist.net/anime/5114");
+            mal.additionalData = QVariantMap{
+                {QStringLiteral("title_japanese"), QStringLiteral("鋼の錬金術師")},
+                {QStringLiteral("format"), QStringLiteral("TV")},
+                {QStringLiteral("episodes"), 64},
+                {QStringLiteral("score"), 9.1},
+                {QStringLiteral("scored_by"), 2000000},
+                {QStringLiteral("rank"), 1},
+                {QStringLiteral("studios"), QStringList{QStringLiteral("Bones")}},
+                {QStringLiteral("genres"), QStringList{QStringLiteral("Action"), QStringLiteral("Adventure")}},
+            };
+            ProviderPresentationWidget host;
+            host.resize(640, 480);
+            host.setResult(QStringLiteral("myanimelist"), mal, {}, {}, QStringLiteral("MyAnimeList"), true);
+            host.show();
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+            QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+            QVERIFY(host.structuredModel()->subtitle().contains(QStringLiteral("鋼の錬金術師")));
+#endif
+
+            SearchResult ani;
+            ani.id = QStringLiteral("42");
+            ani.title = QStringLiteral("AniList Sample");
+            ani.url = QStringLiteral("https://anilist.co/anime/42");
+            ani.additionalData = QVariantMap{
+                {QStringLiteral("score"), 82},
+                {QStringLiteral("episodes"), 12},
+                {QStringLiteral("status"), QStringLiteral("FINISHED")},
+                {QStringLiteral("api_warning"), QStringLiteral("Partial AniList response")},
+                {QStringLiteral("cover_url"), QStringLiteral("https://s4.anilist.co/file/anilistcdn/media/anime/cover/small/42.jpg")},
+            };
+            host.setResult(QStringLiteral("anilist"), ani, {}, {}, QStringLiteral("AniList"), true);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+            QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+            QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("hidden"));
+            QCOMPARE(host.structuredModel()->viewData().value(QStringLiteral("warning")).toString(),
+                     QStringLiteral("Partial AniList response"));
+#endif
+        }
+
+        // 4. Result-local toggle for experimental provider in SearchTab (zero duplicate requests)
+        SearchTab tab(QStringLiteral("AniList"));
+        auto *provider = new CountingProvider(QStringLiteral("anilist"), QStringLiteral("AniList"), &tab);
+        tab.startProvider(provider);
+        SearchResult aniRes;
+        aniRes.id = QStringLiteral("99");
+        aniRes.title = QStringLiteral("Toggle Anime");
+        aniRes.description = QStringLiteral("Fallback synopsis text.");
+        aniRes.url = QStringLiteral("https://anilist.co/anime/99");
+        tab.addResults(QStringLiteral("AniList"), {aniRes}, QStringLiteral("anilist"));
+        auto *tree = tab.findChild<QTreeWidget *>(QStringLiteral("resultsTree"));
+        auto *summaryStack = tab.findChild<QStackedWidget *>(QStringLiteral("detailSummaryStack"));
+        auto *detailsView = tab.findChild<QTextBrowser *>(QStringLiteral("detailsView"));
+        auto *switchBtn = tab.findChild<QPushButton *>(QStringLiteral("presentationSwitchButton"));
+        QTreeWidgetItem *item = nullptr;
+        for (int i = 0; i < tree->topLevelItem(0)->childCount(); ++i) {
+            if (tree->topLevelItem(0)->child(i)->data(0, Qt::UserRole).canConvert<SearchResult>()) {
+                item = tree->topLevelItem(0)->child(i);
+                break;
+            }
+        }
+        QVERIFY(item);
+        tree->setCurrentItem(item);
+        emit tree->itemClicked(item, 0);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        QVERIFY(!switchBtn->isHidden());
+        QVERIFY(summaryStack->currentWidget() != detailsView);
+        switchBtn->click();
+        QCOMPARE(summaryStack->currentWidget(), detailsView);
+        QVERIFY(detailsView->toPlainText().contains(QStringLiteral("Fallback synopsis text.")));
+        QCOMPARE(provider->searchCalls, 1);
+#endif
+    }
 };
 
 int main(int argc, char **argv)

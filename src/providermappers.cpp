@@ -1,0 +1,364 @@
+// SPDX-FileCopyrightText: 2026 KLookup contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "providermappers.h"
+#include "presentationpolicy.h"
+#include "structuredpresentationmodel.h"
+#include <KLocalizedString>
+#include <QMap>
+
+namespace
+{
+QString formatDecimal(double value, int decimals = 2)
+{
+    QString s = QString::number(value, 'f', decimals);
+    while (s.contains(QLatin1Char('.')) && (s.endsWith(QLatin1Char('0')) || s.endsWith(QLatin1Char('.'))))
+        s.chop(1);
+    return s;
+}
+
+QVariantMap mapMangaDex(const SearchResult &result,
+                        const ResultMetadata &metadata,
+                        const ResultContent &content,
+                        const QString &)
+{
+    Q_UNUSED(content);
+    QVariantMap view;
+    view.insert(QStringLiteral("title"), result.title);
+    view.insert(QStringLiteral("canonicalUrl"), result.url);
+    view.insert(QStringLiteral("attribution"),
+                metadata.attribution.isEmpty()
+                    ? i18n("Data provided by MangaDex; source references belong to their respective providers.")
+                    : metadata.attribution.join(QStringLiteral(" · ")));
+
+    QStringList badges;
+    QString originalLang;
+    QString status = result.additionalData.value(QStringLiteral("status")).toString();
+    QString year = result.additionalData.value(QStringLiteral("year")).toString();
+    QString contentRating;
+    QString demographic;
+    QStringList creators;
+    QVariantList altTitles;
+    QVariantList synopses;
+    QVariantList tagGroups;
+    QString coverUrl = result.additionalData.value(QStringLiteral("cover_url")).toString();
+
+    for (const auto &sec : metadata.sections) {
+        if (sec.label == QLatin1String("Series")) {
+            for (const auto &c : sec.children) {
+                const QString val = c.values.isEmpty() ? QString() : c.values.first().text.trimmed();
+                if (val.isEmpty()) continue;
+                if (c.label == QLatin1String("Status") && status.isEmpty()) status = val;
+                else if (c.label == QLatin1String("Year") && year.isEmpty()) year = val;
+                else if (c.label == QLatin1String("Original language")) originalLang = val;
+                else if (c.label == QLatin1String("Content rating")) contentRating = val;
+                else if (c.label == QLatin1String("Demographic")) demographic = val;
+            }
+        } else if (sec.label == QLatin1String("Titles")) {
+            for (const auto &c : sec.children) {
+                for (const auto &v : c.values) {
+                    const QString text = v.text.trimmed();
+                    if (!text.isEmpty())
+                        altTitles.append(QVariantMap{{QStringLiteral("lang"), c.label}, {QStringLiteral("text"), text}});
+                }
+            }
+        } else if (sec.label == QLatin1String("Localized synopses")) {
+            for (const auto &c : sec.children) {
+                QStringList parts;
+                for (const auto &v : c.values) {
+                    if (!v.text.trimmed().isEmpty())
+                        parts.append(v.text.trimmed());
+                }
+                if (!parts.isEmpty())
+                    synopses.append(QVariantMap{{QStringLiteral("lang"), c.label}, {QStringLiteral("text"), parts.join(QStringLiteral("\n\n"))}});
+            }
+        } else if (sec.label == QLatin1String("Tags")) {
+            for (const auto &grp : sec.children) {
+                QStringList names;
+                for (const auto &tagNode : grp.children) {
+                    if (!tagNode.label.isEmpty() && !names.contains(tagNode.label))
+                        names.append(tagNode.label);
+                }
+                if (!names.isEmpty())
+                    tagGroups.append(QVariantMap{{QStringLiteral("category"), grp.label}, {QStringLiteral("tags"), names}});
+            }
+        } else if (sec.label == QLatin1String("Creators and related records")) {
+            for (const auto &c : sec.children) {
+                if (c.label.compare(QLatin1String("author"), Qt::CaseInsensitive) == 0 ||
+                    c.label.compare(QLatin1String("artist"), Qt::CaseInsensitive) == 0) {
+                    for (const auto &v : c.values) {
+                        const QString entry = QStringLiteral("%1 (%2)").arg(v.text.trimmed(), c.label);
+                        if (!v.text.trimmed().isEmpty() && !creators.contains(entry))
+                            creators.append(entry);
+                    }
+                }
+            }
+        } else if (sec.label == QLatin1String("Sources and links")) {
+            for (const auto &c : sec.children) {
+                for (const auto &v : c.values) {
+                    if (v.kind == MetadataValue::Kind::Image && v.url.isValid() && coverUrl.isEmpty())
+                        coverUrl = v.url.toString(QUrl::FullyEncoded);
+                }
+            }
+        }
+    }
+
+    badges.append(i18n("Manga"));
+    if (!status.isEmpty()) badges.append(status);
+    if (!year.isEmpty() && year != QLatin1String("0")) badges.append(year);
+    if (!demographic.isEmpty()) badges.append(demographic);
+    if (!contentRating.isEmpty()) badges.append(i18n("Content: %1", contentRating));
+    if (!originalLang.isEmpty()) badges.append(i18n("Original: %1", originalLang));
+
+    QString description = result.description;
+    if (description.isEmpty() && !synopses.isEmpty())
+        description = synopses.first().toMap().value(QStringLiteral("text")).toString();
+
+    view.insert(QStringLiteral("description"), description);
+    view.insert(QStringLiteral("badges"), badges);
+    view.insert(QStringLiteral("artworkUrl"), coverUrl);
+    view.insert(QStringLiteral("altTitles"), altTitles);
+    view.insert(QStringLiteral("synopses"), synopses);
+    view.insert(QStringLiteral("tagGroups"), tagGroups);
+    view.insert(QStringLiteral("creators"), creators);
+
+    QVariantList links = StructuredPresentationModel::metadataLinks(metadata);
+    QVariantList filteredLinks;
+    for (const QVariant &lv : links) {
+        const QVariantMap lm = lv.toMap();
+        if (lm.value(QStringLiteral("url")).toString() != coverUrl)
+            filteredLinks.append(lm);
+    }
+    if (!result.url.isEmpty()) {
+        filteredLinks.prepend(QVariantMap{{QStringLiteral("label"), i18n("MangaDex Page")}, {QStringLiteral("url"), result.url}});
+    }
+    view.insert(QStringLiteral("externalLinks"), filteredLinks);
+    return view;
+}
+
+QVariantMap mapMangaUpdates(const SearchResult &result,
+                            const ResultMetadata &,
+                            const ResultContent &,
+                            const QString &)
+{
+    const auto &extra = result.additionalData;
+    QVariantMap view;
+    view.insert(QStringLiteral("title"), result.title);
+    view.insert(QStringLiteral("canonicalUrl"), result.url);
+    view.insert(QStringLiteral("description"),
+                extra.value(QStringLiteral("full_description"), result.description).toString());
+    view.insert(QStringLiteral("artworkUrl"), extra.value(QStringLiteral("cover_url")).toString());
+    view.insert(QStringLiteral("attribution"), i18n("Data provided by MangaUpdates."));
+
+    QStringList badges;
+    const QString fmt = extra.value(QStringLiteral("format")).toString();
+    badges.append(fmt.isEmpty() ? i18n("Manga") : fmt);
+    const QString year = extra.value(QStringLiteral("year")).toString();
+    if (!year.isEmpty()) badges.append(year);
+    const QString status = extra.value(QStringLiteral("status")).toString();
+    if (!status.isEmpty()) badges.append(status);
+    const int latestCh = extra.value(QStringLiteral("latest_chapter")).toInt();
+    if (latestCh > 0) badges.append(i18n("Latest ch. %1", latestCh));
+    view.insert(QStringLiteral("badges"), badges);
+
+    QVariantList metrics;
+    const double rating = extra.value(QStringLiteral("rating")).toDouble();
+    const int votes = extra.value(QStringLiteral("rating_votes")).toInt();
+    if (rating > 0.0) {
+        metrics.append(QVariantMap{
+            {QStringLiteral("label"), i18n("Bayesian Rating")},
+            {QStringLiteral("value"), QStringLiteral("%1 / 10").arg(formatDecimal(rating, 2))},
+            {QStringLiteral("detail"), votes > 0 ? i18n("%1 votes", votes) : QString()},
+        });
+    }
+    const int rank = extra.value(QStringLiteral("rank")).toInt();
+    if (rank > 0) {
+        metrics.append(QVariantMap{
+            {QStringLiteral("label"), i18n("Rank")},
+            {QStringLiteral("value"), QStringLiteral("#%1").arg(rank)},
+            {QStringLiteral("detail"), QString()},
+        });
+    }
+    view.insert(QStringLiteral("metrics"), metrics);
+
+    QVariantList tagGroups;
+    const QStringList genres = extra.value(QStringLiteral("genres")).toStringList();
+    if (!genres.isEmpty())
+        tagGroups.append(QVariantMap{{QStringLiteral("category"), i18n("Genres")}, {QStringLiteral("tags"), genres}});
+    const QStringList categories = extra.value(QStringLiteral("categories")).toStringList();
+    if (!categories.isEmpty())
+        tagGroups.append(QVariantMap{{QStringLiteral("category"), i18n("Categories")}, {QStringLiteral("tags"), categories}});
+    view.insert(QStringLiteral("tagGroups"), tagGroups);
+
+    QVariantList links;
+    if (!result.url.isEmpty())
+        links.append(QVariantMap{{QStringLiteral("label"), i18n("MangaUpdates Page")}, {QStringLiteral("url"), result.url}});
+    view.insert(QStringLiteral("externalLinks"), links);
+    return view;
+}
+
+QVariantMap mapAnimeDetail(const SearchResult &result,
+                           const ResultMetadata &,
+                           const ResultContent &,
+                           const QString &,
+                           bool isAniList)
+{
+    const auto &extra = result.additionalData;
+    QVariantMap view;
+    view.insert(QStringLiteral("title"), result.title);
+    view.insert(QStringLiteral("canonicalUrl"), result.url);
+    view.insert(QStringLiteral("artworkUrl"), extra.value(QStringLiteral("cover_url")).toString());
+
+    const QString fullDesc = extra.value(QStringLiteral("full_synopsis"),
+                                         extra.value(QStringLiteral("full_description"), result.description)).toString();
+    view.insert(QStringLiteral("description"), fullDesc);
+    view.insert(QStringLiteral("attribution"),
+                isAniList ? i18n("Data provided by AniList.co (unofficial GraphQL client).")
+                          : i18n("Data provided by MyAnimeList via Jikan API."));
+
+    QStringList altSub;
+    const QString romaji = extra.value(QStringLiteral("title_romaji")).toString();
+    const QString japanese = extra.value(QStringLiteral("title_japanese")).toString();
+    if (!romaji.isEmpty() && romaji != result.title) altSub.append(romaji);
+    if (!japanese.isEmpty() && japanese != result.title) altSub.append(japanese);
+    view.insert(QStringLiteral("subtitle"), altSub.join(QStringLiteral(" · ")));
+
+    const QString warning = extra.value(QStringLiteral("api_warning")).toString();
+    view.insert(QStringLiteral("warning"), warning);
+
+    QStringList badges;
+    const QString fmt = extra.value(QStringLiteral("format")).toString();
+    badges.append(fmt.isEmpty() ? i18n("Anime") : fmt);
+    const QString status = extra.value(QStringLiteral("status")).toString();
+    if (!status.isEmpty()) badges.append(status);
+    const int episodes = extra.value(QStringLiteral("episodes")).toInt();
+    if (episodes > 0) badges.append(i18n("%1 episodes", episodes));
+    const QString duration = extra.value(QStringLiteral("duration")).toString();
+    if (!duration.isEmpty()) badges.append(duration);
+    const QString season = extra.value(QStringLiteral("season")).toString();
+    const int year = extra.value(QStringLiteral("year")).toInt();
+    if (!season.isEmpty() && year > 0) badges.append(QStringLiteral("%1 %2").arg(season, QString::number(year)));
+    else if (year > 0) badges.append(QString::number(year));
+    const QString ageRating = extra.value(QStringLiteral("age_rating")).toString();
+    if (!ageRating.isEmpty()) badges.append(ageRating);
+    view.insert(QStringLiteral("badges"), badges);
+
+    QVariantList metrics;
+    const double score = extra.value(QStringLiteral("score")).toDouble();
+    if (score > 0.0) {
+        if (isAniList) {
+            metrics.append(QVariantMap{
+                {QStringLiteral("label"), i18n("Score")},
+                {QStringLiteral("value"), QStringLiteral("%1 / 100").arg(formatDecimal(score, 0))},
+                {QStringLiteral("detail"), QString()},
+            });
+        } else {
+            const int scoredBy = extra.value(QStringLiteral("scored_by")).toInt();
+            metrics.append(QVariantMap{
+                {QStringLiteral("label"), i18n("Score")},
+                {QStringLiteral("value"), QStringLiteral("%1 / 10").arg(formatDecimal(score, 2))},
+                {QStringLiteral("detail"), scoredBy > 0 ? i18n("%1 votes", scoredBy) : QString()},
+            });
+        }
+    }
+    const int rank = extra.value(QStringLiteral("rank")).toInt();
+    if (rank > 0) {
+        metrics.append(QVariantMap{
+            {QStringLiteral("label"), i18n("Rank")},
+            {QStringLiteral("value"), QStringLiteral("#%1").arg(rank)},
+            {QStringLiteral("detail"), QString()},
+        });
+    }
+    const int popularity = extra.value(QStringLiteral("popularity")).toInt();
+    if (popularity > 0) {
+        metrics.append(QVariantMap{
+            {QStringLiteral("label"), i18n("Popularity")},
+            {QStringLiteral("value"), QStringLiteral("#%1").arg(popularity)},
+            {QStringLiteral("detail"), QString()},
+        });
+    }
+    view.insert(QStringLiteral("metrics"), metrics);
+
+    QVariantList facts;
+    const QString aired = extra.value(QStringLiteral("aired_string")).toString();
+    if (!aired.isEmpty())
+        facts.append(QVariantMap{{QStringLiteral("label"), i18n("Aired")}, {QStringLiteral("value"), aired}});
+    const QStringList studios = extra.value(QStringLiteral("studios")).toStringList();
+    if (!studios.isEmpty())
+        facts.append(QVariantMap{{QStringLiteral("label"), i18n("Studios")}, {QStringLiteral("value"), studios.join(QStringLiteral(", "))}});
+    view.insert(QStringLiteral("facts"), facts);
+
+    QVariantList tagGroups;
+    const QStringList genres = extra.value(QStringLiteral("genres")).toStringList();
+    if (!genres.isEmpty())
+        tagGroups.append(QVariantMap{{QStringLiteral("category"), i18n("Genres")}, {QStringLiteral("tags"), genres}});
+    const QStringList themes = extra.value(QStringLiteral("themes")).toStringList();
+    if (!themes.isEmpty())
+        tagGroups.append(QVariantMap{{QStringLiteral("category"), i18n("Themes")}, {QStringLiteral("tags"), themes}});
+    const QStringList demographics = extra.value(QStringLiteral("demographics")).toStringList();
+    if (!demographics.isEmpty())
+        tagGroups.append(QVariantMap{{QStringLiteral("category"), i18n("Demographics")}, {QStringLiteral("tags"), demographics}});
+    view.insert(QStringLiteral("tagGroups"), tagGroups);
+
+    QVariantList links;
+    if (!result.url.isEmpty())
+        links.append(QVariantMap{
+            {QStringLiteral("label"), isAniList ? i18n("AniList Page") : i18n("MyAnimeList Page")},
+            {QStringLiteral("url"), result.url},
+        });
+    view.insert(QStringLiteral("externalLinks"), links);
+    return view;
+}
+} // namespace
+
+void ProviderMappers::registerBuiltinExperimentalSpecs()
+{
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("mangadex");
+        spec.providerId = QStringLiteral("mangadex");
+        spec.displayName = i18n("MangaDex (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/MangaDexView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("manga")};
+        spec.mapper = mapMangaDex;
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("mangaupdates");
+        spec.providerId = QStringLiteral("mangaupdates");
+        spec.displayName = i18n("MangaUpdates (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/MangaUpdatesView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("manga")};
+        spec.mapper = mapMangaUpdates;
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("myanimelist");
+        spec.providerId = QStringLiteral("myanimelist");
+        spec.displayName = i18n("MyAnimeList (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/AnimeDetailView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("anime")};
+        spec.mapper = [](const SearchResult &r, const ResultMetadata &m, const ResultContent &c, const QString &p) {
+            return mapAnimeDetail(r, m, c, p, false);
+        };
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("anilist");
+        spec.providerId = QStringLiteral("anilist");
+        spec.displayName = i18n("AniList (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/AnimeDetailView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("anime")};
+        spec.mapper = [](const SearchResult &r, const ResultMetadata &m, const ResultContent &c, const QString &p) {
+            return mapAnimeDetail(r, m, c, p, true);
+        };
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+}

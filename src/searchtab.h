@@ -49,12 +49,10 @@ public:
     void markUserInteracted(const QString &reason = {});
     void setPoppedOut(bool poppedOut);
     QSplitter *mainSplitter() const;
-    QSplitter *detailSplitter() const;
     QWidget *emptyStateWidget() const;
 
     void restoreLayout();
     void resetMainSplitterSizes();
-    void resetDetailSplitterSizes();
 
 signals:
     void searchSelectedSourcesRequested(const QSet<QString> &sources);
@@ -105,7 +103,6 @@ private:
     void sortProviderGroups();
     void pageStatus(ProviderState &state, const QString &text, StatusKind kind, const QString &settingsTarget = {});
     void renderResult(QTreeWidgetItem *item);
-    void renderMetadata(const ResultMetadata &metadata);
     void loadInitialDetails();
     void updateDetailsControl();
     QWidget *createEmptyStateWidget(QWidget *parent);
@@ -131,7 +128,6 @@ private:
     QToolButton *m_expandScopeMenuButton = nullptr;
     QString m_query;
     QSplitter *m_mainSplitter = nullptr;
-    QSplitter *m_detailSplitter = nullptr;
     QStackedWidget *m_detailStack = nullptr;
     QWidget *m_emptyStateWidget = nullptr;
     QWidget *m_detailContainer = nullptr;
@@ -140,7 +136,7 @@ private:
     QStackedWidget *m_summaryStack = nullptr;
     QTextBrowser *m_detailsView;
     MangaBakaExperimentalWidget *m_mangaBakaExperimentalView = nullptr;
-    QTreeWidget *m_metadataView;
+    QPushButton *m_rawDataButton = nullptr;
     SourceLink *m_sourceLink;
     QPushButton *m_detailsButton;
     QPushButton *m_openDetailsWindowButton = nullptr;
@@ -159,6 +155,5 @@ private:
     QString m_detailProvider;
     QString m_detailId;
     QTreeWidgetItem *m_selected = nullptr;
-    QList<int> m_savedDetailSizes;
 };
 #endif

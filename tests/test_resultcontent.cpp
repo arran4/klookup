@@ -13,10 +13,17 @@
 #include "searchtab.h"
 
 #include <QAction>
+#include <QClipboard>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLineEdit>
+#include <QTabWidget>
+#include <QTreeWidgetItemIterator>
 #include <QDialog>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QPointer>
 #include <memory>
 
 class TestResultContent : public QObject
@@ -430,6 +437,7 @@ private slots:
         QVERIFY(menu != nullptr);
         QVERIFY(menu->findChild<QAction *>(QStringLiteral("showRawData")) == nullptr);
         QVERIFY(menu->findChild<QMenu *>(QStringLiteral("showRawDataMenu")) == nullptr);
+        QVERIFY(tab.findChild<QPushButton *>(QStringLiteral("rawDataButton"))->isHidden());
 
         ResultDetailWindow win(plain, QStringLiteral("Plain"));
         QVERIFY(win.findChild<QPushButton *>(QStringLiteral("detailRawDataButton")) == nullptr);
@@ -486,6 +494,97 @@ private slots:
         ResultDetailWindow win(rich, QStringLiteral("Rich"));
         QVERIFY(win.findChild<QPushButton *>(QStringLiteral("detailRawDataButton")) != nullptr);
     }
+    void testRawInspectorTreeTextAndSelectionSnapshot()
+    {
+        QWidget parent;
+        SearchResult source;
+        source.title = QStringLiteral("Original result");
+        source.additionalData.insert(QStringLiteral("rawSources"), QVariantList{QVariantMap{
+            {QStringLiteral("id"), QStringLiteral("json")},
+            {QStringLiteral("label"), QStringLiteral("Captured API JSON")},
+            {QStringLiteral("mimeType"), QStringLiteral("application/json")},
+            {QStringLiteral("provenance"), QStringLiteral("Fixture source")},
+            {QStringLiteral("content"), QStringLiteral(R"({"items":[null,{"name":"<b>literal</b>","token":"hidden"},true],"empty":[]})")}
+        }});
+        const auto sources = Content::extractRawSources(source);
+        QCOMPARE(sources.size(), 1);
+        Content::showRawSourceDialog(sources.first(), &parent, source.title);
+        auto *dialog = parent.findChild<QDialog *>(QStringLiteral("rawDataDialog"));
+        QVERIFY(dialog && !dialog->isModal());
+        QVERIFY(dialog->windowTitle().contains(source.title));
+        auto *modes = dialog->findChild<QTabWidget *>(QStringLiteral("rawDataModes"));
+        auto *tree = dialog->findChild<QTreeWidget *>(QStringLiteral("rawDataTree"));
+        auto *text = dialog->findChild<QPlainTextEdit *>(QStringLiteral("rawDataText"));
+        QVERIFY(modes && tree && text);
+        QCOMPARE(modes->count(), 2);
+        QCOMPARE(modes->currentWidget(), tree);
+        QVERIFY(text->isReadOnly());
+        QCOMPARE(text->toPlainText(), sources.first().content);
+        QVERIFY(!text->toPlainText().contains(QStringLiteral("hidden")));
+        QTreeWidgetItem *name = nullptr;
+        bool sawNull = false, sawTrue = false, sawRedaction = false, sawEmpty = false;
+        for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+            if ((*it)->text(0) == QStringLiteral("name")) name = *it;
+            if ((*it)->text(0) == QStringLiteral("[0]") && (*it)->text(1) == QStringLiteral("null")) sawNull = true;
+            if ((*it)->text(0) == QStringLiteral("[2]") && (*it)->text(1) == QStringLiteral("true")) sawTrue = true;
+            if ((*it)->text(0) == QStringLiteral("token") && (*it)->text(1) == QStringLiteral("[REDACTED]")) sawRedaction = true;
+            if ((*it)->text(0) == QStringLiteral("empty") && (*it)->childCount() == 0) sawEmpty = true;
+        }
+        QVERIFY(name && sawNull && sawTrue && sawRedaction && sawEmpty);
+        QCOMPARE(name->text(1), QStringLiteral("<b>literal</b>"));
+        auto *find = dialog->findChild<QLineEdit *>(QStringLiteral("rawDataSearch"));
+        find->setText(QStringLiteral("literal"));
+        emit find->returnPressed();
+        QCOMPARE(tree->currentItem(), name);
+        auto *copySelection = dialog->findChild<QPushButton *>(QStringLiteral("rawDataCopySelection"));
+        QVERIFY(copySelection && copySelection->isEnabled());
+        copySelection->click();
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("name\t<b>literal</b>"));
+        modes->setCurrentWidget(text);
+        // Selecting another result does not change this captured source.
+        source.title = QStringLiteral("Another result");
+        source.additionalData.clear();
+        QCOMPARE(text->toPlainText(), sources.first().content);
+        QVERIFY(dialog->windowTitle().contains(QStringLiteral("Original result")));
+        modes->setCurrentWidget(tree);
+        QCOMPARE(tree->currentItem(), name);
+        dialog->findChild<QPushButton *>(QStringLiteral("rawDataCopy"))->click();
+        QCOMPARE(QGuiApplication::clipboard()->text(), sources.first().content);
+        QPointer<QDialog> guarded(dialog);
+        dialog->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(guarded.isNull());
+        Content::showRawSourceDialog(sources.first(), &parent);
+        QVERIFY(parent.findChild<QDialog *>(QStringLiteral("rawDataDialog")));
+    }
+
+    void testRawInspectorMalformedAndLargeSources()
+    {
+        QWidget parent;
+        Content::RawSourceDescriptor malformed{QStringLiteral("bad"), QStringLiteral("Malformed JSON"),
+            QStringLiteral("application/json"), QStringLiteral("Synthetic source"), QStringLiteral("{\"broken\":")};
+        Content::showRawSourceDialog(malformed, &parent);
+        auto *dialog = parent.findChild<QDialog *>(QStringLiteral("rawDataDialog"));
+        QVERIFY(dialog);
+        QVERIFY(dialog->findChild<QTreeWidget *>(QStringLiteral("rawDataTree")) == nullptr);
+        QCOMPARE(dialog->findChild<QPlainTextEdit *>(QStringLiteral("rawDataText"))->toPlainText(), malformed.content);
+        dialog->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        QJsonArray array;
+        for (int i = 0; i < 2200; ++i) array.append(i);
+        Content::RawSourceDescriptor large{QStringLiteral("large"), QStringLiteral("Large JSON"),
+            QStringLiteral("application/json"), QStringLiteral("Synthetic source"),
+            QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact))};
+        Content::showRawSourceDialog(large, &parent);
+        dialog = parent.findChild<QDialog *>(QStringLiteral("rawDataDialog"));
+        auto *tree = dialog->findChild<QTreeWidget *>(QStringLiteral("rawDataTree"));
+        QVERIFY(tree != nullptr);
+        QCOMPARE(tree->topLevelItemCount(), 2); // root and explicit display limit notice
+        QVERIFY(tree->topLevelItem(0)->childCount() < array.size());
+        QCOMPARE(dialog->findChild<QPlainTextEdit *>(QStringLiteral("rawDataText"))->toPlainText(), large.content);
+    }
+
 };
 
 QTEST_MAIN(TestResultContent)

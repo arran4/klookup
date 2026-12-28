@@ -18,6 +18,7 @@ Right-clicking an individual search result row (or pressing the Menu key / `Shif
 - **Open in Web Browser**: Validates and opens the external canonical URL using `QDesktopServices::openUrl()`.
 - **Copy URL**: Copies the validated canonical URL to the system clipboard in both `text/plain` and `text/uri-list` formats.
 - **Copy Title**: Copies the plain-text title of the result item.
+- **Show Raw Data**: Available only for results with a captured source; select the source where there are several. The detail area's **Raw Data…** button opens the same modeless inspector. Structured JSON opens in Tree mode; Plain text retains the available bounded, redacted source. The inspector supports find, selecting/copying a tree row, copying all text and closing or reopening without fetching again. The captured source stays associated with the original result even if the selection changes.
 
 Provider headers, progress indicators, error rows, and empty placeholders do not expose result actions. Menus are non-blocking and automatically destroyed when closed or when their parent tab is closed.
 

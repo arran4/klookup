@@ -713,6 +713,9 @@ private slots:
         tree->setCurrentItem(expItem);
         emit tree->itemClicked(expItem, 0);
         QCOMPARE(summaryStack->currentWidget(), expView);
+        QVERIFY(tab.findChild<QWidget *>(QStringLiteral("detailSplitter")) == nullptr);
+        QVERIFY(tab.findChild<QWidget *>(QStringLiteral("structuredMetadata")) == nullptr);
+        QCOMPARE(summaryStack->parentWidget(), tab.findChild<QWidget *>(QStringLiteral("detailContainer")));
 
 #ifdef KLOOKUP_HAS_QML_MANGABAKA
         QVERIFY2(expView->isUsingQml(), qPrintable(expView->qmlErrors().join(QLatin1Char('\n'))));

@@ -34,7 +34,7 @@ sanitized error, and empty articles show a source fallback. Selection changes
 cannot replace another row's content: completed details cache against the requested
 provider/result identity, then the newly selected result is loaded. Tab deletion
 cancels both network lanes and suppresses stale callbacks. Attribution remains in
-the typed metadata pane and the canonical article is always available.
+the inline semantic metadata and the canonical article is always available.
 
 Deterministic tests cover highlighting and plain descriptions, entities, permitted
 emphasis/links, unusual and malicious markup, resource blocking, display bounds,

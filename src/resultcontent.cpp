@@ -16,14 +16,20 @@
 #include <QFont>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QKeySequence>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QShortcut>
+#include <QTabWidget>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -31,6 +37,7 @@
 #include <QTextList>
 #include <QTextTable>
 #include <QVBoxLayout>
+#include <functional>
 
 namespace
 {
@@ -546,15 +553,6 @@ QString Content::renderResultHtml(const SearchResult &result, const ResultConten
 
 namespace
 {
-bool isSensitiveRawKey(const QString &key)
-{
-    const QString lower = key.toLower();
-    return lower.contains(QLatin1String("token")) || lower.contains(QLatin1String("secret")) ||
-           lower.contains(QLatin1String("password")) || lower.contains(QLatin1String("authorization")) ||
-           lower.contains(QLatin1String("api_key")) || lower.contains(QLatin1String("apikey")) ||
-           lower.contains(QLatin1String("cookie"));
-}
-
 QVariant redactVariant(const QVariant &value, int depth = 0)
 {
     if (depth > 8)
@@ -563,7 +561,7 @@ QVariant redactVariant(const QVariant &value, int depth = 0)
         const QVariantMap in = value.toMap();
         QVariantMap out;
         for (auto it = in.cbegin(); it != in.cend(); ++it) {
-            out.insert(it.key(), isSensitiveRawKey(it.key()) ? QVariant(QStringLiteral("[REDACTED]"))
+            out.insert(it.key(), Metadata::isSensitiveField(it.key()) ? QVariant(QStringLiteral("[REDACTED]"))
                                                               : redactVariant(it.value(), depth + 1));
         }
         return out;
@@ -589,6 +587,23 @@ QString boundRawText(QString text)
     return text;
 }
 } // namespace
+
+bool Content::hasRawSources(const SearchResult &result, const ResultMetadata &metadata)
+{
+    if (!metadata.sections.isEmpty() || !metadata.attribution.isEmpty())
+        return true;
+    const auto &additional = result.additionalData;
+    if (additional.size() > (additional.contains(QStringLiteral("rawSources")) ? 1 : 0))
+        return true;
+    for (const auto &entry : additional.value(QStringLiteral("rawSources")).toList()) {
+        const auto source = entry.toMap();
+        if (!source.value(QStringLiteral("id")).toString().trimmed().isEmpty() &&
+            !source.value(QStringLiteral("label")).toString().trimmed().isEmpty() &&
+            !source.value(QStringLiteral("content")).toString().isEmpty())
+            return true;
+    }
+    return false;
+}
 
 QList<Content::RawSourceDescriptor> Content::extractRawSources(const SearchResult &result)
 {
@@ -646,19 +661,50 @@ QList<Content::RawSourceDescriptor> Content::extractRawSources(const SearchResul
         }
     }
 
-    if (!metadata.sections.isEmpty() && sources.size() < kMaxSources) {
-        QVariantList sectionsJson;
+    if ((!metadata.sections.isEmpty() || !metadata.attribution.isEmpty()) && sources.size() < kMaxSources) {
+        int remaining = 2000;
+        int textBudget = 200 * 1024;
+        auto bounded = [&](const QString &value) {
+            const QString text = value.left(qMin(textBudget, 4096));
+            textBudget -= text.size();
+            return text;
+        };
+        std::function<QVariantMap(const MetadataNode &, int)> serialize =
+            [&](const MetadataNode &node, int depth) -> QVariantMap {
+                if (remaining <= 0 || depth > 12 || textBudget <= 0)
+                    return {{QStringLiteral("displayLimit"), i18n("Additional metadata omitted")}};
+                --remaining;
+                const QString label = bounded(node.label);
+                if (Metadata::isSensitiveField(node.label))
+                    return {{QStringLiteral("label"), label}, {QStringLiteral("values"), QVariantList{QStringLiteral("[REDACTED]")}}};
+                QVariantList values;
+                for (const auto &value : node.values) {
+                    if (values.size() >= 200 || textBudget <= 0)
+                        break;
+                    values.append(bounded(value.text));
+                }
+                QVariantList children;
+                for (const auto &child : node.children) {
+                    if (remaining <= 0 || textBudget <= 0)
+                        break;
+                    children.append(serialize(child, depth + 1));
+                }
+                return {{QStringLiteral("label"), label},
+                        {QStringLiteral("values"), values},
+                        {QStringLiteral("children"), children}};
+            };
+        QVariantList sections;
         for (const auto &section : metadata.sections) {
-            QVariantList entries;
-            for (const auto &node : section.children) {
-                QStringList vals;
-                for (const auto &v : node.values)
-                    vals.append(v.text);
-                entries.append(QVariantMap{{QStringLiteral("label"), node.label}, {QStringLiteral("values"), QVariant(vals)}});
-            }
-            sectionsJson.append(QVariantMap{{QStringLiteral("title"), section.label}, {QStringLiteral("entries"), entries}});
+            if (remaining <= 0 || textBudget <= 0)
+                break;
+            sections.append(serialize(section, 0));
         }
-        const QByteArray metaBytes = QJsonDocument::fromVariant(redactVariant(sectionsJson)).toJson(QJsonDocument::Indented);
+        QVariantList attribution;
+        for (const auto &value : metadata.attribution.mid(0, 20))
+            attribution.append(value.left(2048));
+        const QVariantMap structured{{QStringLiteral("sections"), sections},
+                                     {QStringLiteral("attribution"), attribution}};
+        const QByteArray metaBytes = QJsonDocument::fromVariant(structured).toJson(QJsonDocument::Indented);
         if (!metaBytes.isEmpty()) {
             sources.append({QStringLiteral("structured_metadata"),
                             i18n("Result Metadata (JSON)"),
@@ -672,12 +718,13 @@ QList<Content::RawSourceDescriptor> Content::extractRawSources(const SearchResul
     return sources;
 }
 
-void Content::showRawSourceDialog(const RawSourceDescriptor &source, QWidget *parent)
+void Content::showRawSourceDialog(const RawSourceDescriptor &source, QWidget *parent, const QString &resultTitle)
 {
     auto *dialog = new QDialog(parent);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setObjectName(QStringLiteral("rawDataDialog"));
-    dialog->setWindowTitle(i18n("Raw Data — %1", source.label));
+    dialog->setWindowTitle(resultTitle.isEmpty() ? i18n("Raw Data — %1", source.label)
+                                                : i18n("Raw Data — %1 — %2", resultTitle, source.label));
     dialog->resize(700, 480);
 
     auto *layout = new QVBoxLayout(dialog);
@@ -701,15 +748,95 @@ void Content::showRawSourceDialog(const RawSourceDescriptor &source, QWidget *pa
     searchRow->addWidget(findNext);
     layout->addLayout(searchRow);
 
-    auto *editor = new QPlainTextEdit(dialog);
+    auto *modes = new QTabWidget(dialog);
+    modes->setObjectName(QStringLiteral("rawDataModes"));
+    auto *editor = new QPlainTextEdit(modes);
     editor->setObjectName(QStringLiteral("rawDataText"));
     editor->setAccessibleName(i18n("Raw provider source text"));
     editor->setReadOnly(true);
     editor->setPlainText(source.content);
-    layout->addWidget(editor, 1);
+    QTreeWidget *tree = nullptr;
+    const auto json = source.mimeType.section(QLatin1Char(';'), 0, 0).trimmed().compare(QLatin1String("application/json"), Qt::CaseInsensitive) == 0
+        ? QJsonDocument::fromJson(source.content.toUtf8()) : QJsonDocument{};
+    if (json.isObject() || json.isArray()) {
+        tree = new QTreeWidget(modes);
+        tree->setObjectName(QStringLiteral("rawDataTree"));
+        tree->setAccessibleName(i18n("Raw provider source tree"));
+        tree->setHeaderLabels({i18n("Key / Index"), i18n("Value")});
+        tree->setColumnWidth(0, 230);
+        tree->header()->setSectionResizeMode(QHeaderView::Interactive);
+        tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        tree->setUniformRowHeights(true);
+        int remaining = 2000;
+        bool truncated = false;
+        std::function<void(QTreeWidgetItem *, const QString &, const QJsonValue &, int)> add =
+            [&](QTreeWidgetItem *parentItem, const QString &key, const QJsonValue &value, int depth) {
+                if (remaining <= 0) {
+                    truncated = true;
+                    return;
+                }
+                --remaining;
+                auto *node = parentItem ? new QTreeWidgetItem(parentItem) : new QTreeWidgetItem(tree);
+                node->setText(0, key);
+                if (value.isObject() || value.isArray()) {
+                    if (depth >= 16) {
+                        node->setText(1, i18n("Nested display limit"));
+                        truncated = true;
+                        return;
+                    }
+                    if (value.isObject()) {
+                        const auto object = value.toObject();
+                        node->setText(1, i18n("Object (%1 fields)", object.size()));
+                        for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+                            if (remaining <= 0) { truncated = true; break; }
+                            add(node, it.key(), it.value(), depth + 1);
+                        }
+                    } else {
+                        const auto array = value.toArray();
+                        node->setText(1, i18n("Array (%1 items)", array.size()));
+                        for (qsizetype i = 0; i < array.size(); ++i) {
+                            if (remaining <= 0) { truncated = true; break; }
+                            add(node, QStringLiteral("[%1]").arg(i), array.at(i), depth + 1);
+                        }
+                    }
+                } else if (value.isString()) {
+                    node->setText(1, value.toString());
+                } else {
+                    const auto literal = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);
+                    node->setText(1, QString::fromUtf8(literal.mid(1, literal.size() - 2)));
+                }
+                node->setExpanded(depth == 0);
+            };
+        add(nullptr, i18n("Root"), json.isObject() ? QJsonValue(json.object()) : QJsonValue(json.array()), 0);
+        if (truncated) {
+            auto *notice = new QTreeWidgetItem(tree);
+            notice->setText(0, i18n("Tree display limit reached"));
+            notice->setText(1, i18n("Use Plain text for the available source."));
+        }
+        modes->addTab(tree, i18n("Tree"));
+    }
+    modes->addTab(editor, i18n("Plain text"));
+    layout->addWidget(modes, 1);
 
-    QObject::connect(findNext, &QPushButton::clicked, dialog, [editor, findEdit] {
+    QObject::connect(findNext, &QPushButton::clicked, dialog, [editor, findEdit, modes, tree] {
         const QString needle = findEdit->text();
+        if (tree && modes->currentWidget() == tree && !needle.isEmpty()) {
+            QList<QTreeWidgetItem *> entries;
+            for (QTreeWidgetItemIterator it(tree); *it; ++it)
+                entries.append(*it);
+            const qsizetype start = entries.indexOf(tree->currentItem());
+            for (qsizetype i = 1; i <= entries.size(); ++i) {
+                auto *item = entries.at((start + i) % entries.size());
+                if (item->text(0).contains(needle, Qt::CaseInsensitive) || item->text(1).contains(needle, Qt::CaseInsensitive)) {
+                    for (auto *ancestor = item->parent(); ancestor; ancestor = ancestor->parent())
+                        ancestor->setExpanded(true);
+                    tree->setCurrentItem(item);
+                    tree->scrollToItem(item);
+                    return;
+                }
+            }
+            return;
+        }
         if (!needle.isEmpty() && !editor->find(needle)) {
             editor->moveCursor(QTextCursor::Start);
             editor->find(needle);
@@ -724,11 +851,32 @@ void Content::showRawSourceDialog(const RawSourceDescriptor &source, QWidget *pa
         QGuiApplication::clipboard()->setText(editor->toPlainText());
     });
     buttons->addWidget(copyBtn);
+    if (tree) {
+        auto copySelection = [tree] {
+            if (auto *item = tree->currentItem())
+                QGuiApplication::clipboard()->setText(item->text(0) + QLatin1Char('\t') + item->text(1));
+        };
+        auto *copyItem = new QPushButton(i18n("Copy selection"), dialog);
+        copyItem->setObjectName(QStringLiteral("rawDataCopySelection"));
+        copyItem->setEnabled(false);
+        QObject::connect(tree, &QTreeWidget::currentItemChanged, copyItem, [copyItem](QTreeWidgetItem *item, QTreeWidgetItem *) {
+            copyItem->setEnabled(item != nullptr);
+        });
+        QObject::connect(copyItem, &QPushButton::clicked, dialog, copySelection);
+        auto *shortcut = new QShortcut(QKeySequence::Copy, tree);
+        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        QObject::connect(shortcut, &QShortcut::activated, dialog, copySelection);
+        QObject::connect(modes, &QTabWidget::currentChanged, copyItem, [copyItem, modes, tree] {
+            copyItem->setVisible(modes->currentWidget() == tree);
+        });
+        buttons->addWidget(copyItem);
+    }
     buttons->addStretch();
     auto *closeBox = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     QObject::connect(closeBox, &QDialogButtonBox::rejected, dialog, &QDialog::close);
     buttons->addWidget(closeBox);
     layout->addLayout(buttons);
 
+    dialog->setModal(false);
     dialog->show();
 }

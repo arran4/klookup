@@ -51,6 +51,9 @@ if(KLOOKUP_HAS_QML_MANGABAKA)
             qml/MangaDexView.qml
             qml/MangaUpdatesView.qml
             qml/AnimeDetailView.qml
+            qml/ScreenMediaView.qml
+            qml/TvMazeView.qml
+            qml/BookDetailView.qml
             qml/components/qmldir
             qml/components/DetailScrollPage.qml
             qml/components/ThemedButton.qml

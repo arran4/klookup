@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QRegularExpression>
 
 ProviderTheMovieDB::ProviderTheMovieDB(QObject *parent)
     : SearchProvider(parent)
@@ -125,6 +126,49 @@ void ProviderTheMovieDB::onReplyFinished(QNetworkReply *reply)
         } else if (obj.contains(QStringLiteral("first_air_date"))) {
             additional[QStringLiteral("first_air_date")] = obj.value(QStringLiteral("first_air_date")).toString();
         }
+        const QString origTitle = mediaType == QLatin1String("movie")
+                                      ? obj.value(QStringLiteral("original_title")).toString()
+                                      : obj.value(QStringLiteral("original_name")).toString();
+        if (!origTitle.isEmpty())
+            additional[QStringLiteral("original_title")] = origTitle;
+        if (obj.value(QStringLiteral("original_language")).isString())
+            additional[QStringLiteral("original_language")] = obj.value(QStringLiteral("original_language")).toString();
+        if (obj.value(QStringLiteral("vote_average")).isDouble())
+            additional[QStringLiteral("vote_average")] = obj.value(QStringLiteral("vote_average")).toDouble();
+        if (obj.value(QStringLiteral("vote_count")).isDouble())
+            additional[QStringLiteral("vote_count")] = obj.value(QStringLiteral("vote_count")).toInt();
+        if (obj.value(QStringLiteral("adult")).toBool())
+            additional[QStringLiteral("adult")] = true;
+        const QString posterPath = obj.value(QStringLiteral("poster_path")).toString();
+        if (QRegularExpression(QStringLiteral("^/[A-Za-z0-9_.-]+\\.(jpg|jpeg|png|webp)$")).match(posterPath).hasMatch())
+            additional[QStringLiteral("cover_url")] = QStringLiteral("https://image.tmdb.org/t/p/w342") + posterPath;
+        static const QMap<int, QString> kGenres = {
+            {12, QStringLiteral("Adventure")}, {14, QStringLiteral("Fantasy")}, {16, QStringLiteral("Animation")},
+            {18, QStringLiteral("Drama")}, {27, QStringLiteral("Horror")}, {28, QStringLiteral("Action")},
+            {35, QStringLiteral("Comedy")}, {36, QStringLiteral("History")}, {37, QStringLiteral("Western")},
+            {53, QStringLiteral("Thriller")}, {80, QStringLiteral("Crime")}, {99, QStringLiteral("Documentary")},
+            {878, QStringLiteral("Sci-Fi")}, {9648, QStringLiteral("Mystery")}, {10402, QStringLiteral("Music")},
+            {10749, QStringLiteral("Romance")}, {10751, QStringLiteral("Family")}, {10752, QStringLiteral("War")},
+            {10759, QStringLiteral("Action & Adventure")}, {10762, QStringLiteral("Kids")}, {10765, QStringLiteral("Sci-Fi & Fantasy")},
+            {10768, QStringLiteral("War & Politics")}, {10770, QStringLiteral("TV Movie")},
+        };
+        QStringList genreNames;
+        for (const QJsonValue &gv : obj.value(QStringLiteral("genre_ids")).toArray()) {
+            const int gid = gv.toInt(-1);
+            if (kGenres.contains(gid) && !genreNames.contains(kGenres.value(gid)))
+                genreNames.append(kGenres.value(gid));
+        }
+        if (!genreNames.isEmpty())
+            additional[QStringLiteral("genres")] = genreNames;
+        additional[QStringLiteral("rawSources")] = QVariantList{
+            QVariantMap{
+                {QStringLiteral("id"), QStringLiteral("tmdb_json")},
+                {QStringLiteral("label"), QStringLiteral("TMDb API JSON")},
+                {QStringLiteral("mimeType"), QStringLiteral("application/json")},
+                {QStringLiteral("provenance"), res.url},
+                {QStringLiteral("content"), QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Indented))}
+            }
+        };
         res.additionalData = additional;
 
         results.append(res);

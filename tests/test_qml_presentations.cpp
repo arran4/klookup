@@ -456,6 +456,109 @@ private slots:
         QCOMPARE(provider->searchCalls, 1);
 #endif
     }
+
+    void testBatch2FilmTvBookViews()
+    {
+        PresentationPolicy::setExperimentalEnabled(true);
+        ProviderPresentationWidget host;
+        host.resize(640, 480);
+        host.show();
+
+        // TMDb
+        SearchResult tmdb;
+        tmdb.id = QStringLiteral("603");
+        tmdb.title = QStringLiteral("The Matrix");
+        tmdb.type = QStringLiteral("movie");
+        tmdb.url = QStringLiteral("https://www.themoviedb.org/movie/603");
+        tmdb.description = QStringLiteral("A hacker learns reality is a simulation.");
+        tmdb.additionalData = QVariantMap{
+            {QStringLiteral("original_title"), QStringLiteral("The Matrix")},
+            {QStringLiteral("original_language"), QStringLiteral("en")},
+            {QStringLiteral("release_date"), QStringLiteral("1999-03-31")},
+            {QStringLiteral("vote_average"), 8.2},
+            {QStringLiteral("vote_count"), 24000},
+            {QStringLiteral("popularity"), 91.5},
+            {QStringLiteral("genres"), QStringList{QStringLiteral("Action"), QStringLiteral("Sci-Fi")}},
+            {QStringLiteral("cover_url"), QStringLiteral("https://image.tmdb.org/t/p/w342/matrix.jpg")},
+        };
+        host.setResult(QStringLiteral("themoviedb"), tmdb, {}, {}, QStringLiteral("TMDB"), true);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+        QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("hidden"));
+#endif
+
+        // OMDb
+        SearchResult omdb;
+        omdb.id = QStringLiteral("tt0133093");
+        omdb.title = QStringLiteral("The Matrix");
+        omdb.type = QStringLiteral("movie");
+        omdb.url = QStringLiteral("https://www.imdb.com/title/tt0133093");
+        omdb.additionalData = QVariantMap{
+            {QStringLiteral("year"), QStringLiteral("1999")},
+            {QStringLiteral("imdb_id"), QStringLiteral("tt0133093")},
+            {QStringLiteral("imdb_rating"), QStringLiteral("8.7")},
+            {QStringLiteral("metascore"), QStringLiteral("73")},
+            {QStringLiteral("director"), QStringLiteral("Lana Wachowski, Lilly Wachowski")},
+        };
+        host.setResult(QStringLiteral("omdb"), omdb, {}, {}, QStringLiteral("OMDb"), true);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+        QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("none"));
+#endif
+
+        // TVMaze
+        SearchResult tv;
+        tv.id = QStringLiteral("82");
+        tv.title = QStringLiteral("Game of Thrones");
+        tv.type = QStringLiteral("tvshow");
+        tv.url = QStringLiteral("https://www.tvmaze.com/shows/82");
+        tv.additionalData = QVariantMap{
+            {QStringLiteral("status"), QStringLiteral("Ended")},
+            {QStringLiteral("language"), QStringLiteral("English")},
+            {QStringLiteral("premiered"), QStringLiteral("2011-04-17")},
+            {QStringLiteral("ended"), QStringLiteral("2019-05-19")},
+            {QStringLiteral("runtime"), 60},
+            {QStringLiteral("rating"), 8.9},
+            {QStringLiteral("network"), QStringLiteral("HBO")},
+            {QStringLiteral("schedule_days"), QStringList{QStringLiteral("Sunday")}},
+            {QStringLiteral("schedule_time"), QStringLiteral("21:00")},
+            {QStringLiteral("genres"), QStringList{QStringLiteral("Drama"), QStringLiteral("Fantasy")}},
+            {QStringLiteral("official_site"), QStringLiteral("https://www.hbo.com")},
+            {QStringLiteral("full_summary"), QStringLiteral("Nine noble families fight for control.")},
+        };
+        host.setResult(QStringLiteral("tvmaze"), tv, {}, {}, QStringLiteral("TVMaze"), true);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+        QCOMPARE(host.structuredModel()->externalLinks().size(), 2);
+#endif
+
+        // OpenLibrary
+        SearchResult book;
+        book.id = QStringLiteral("/works/OL45804W");
+        book.title = QStringLiteral("Fantastic Mr. Fox");
+        book.type = QStringLiteral("book");
+        book.url = QStringLiteral("https://openlibrary.org/works/OL45804W");
+        book.additionalData = QVariantMap{
+            {QStringLiteral("authors"), QStringList{QStringLiteral("Roald Dahl")}},
+            {QStringLiteral("first_publish_year"), 1970},
+            {QStringLiteral("edition_count"), 120},
+            {QStringLiteral("publishers"), QStringList{QStringLiteral("Allen & Unwin")}},
+            {QStringLiteral("languages"), QStringList{QStringLiteral("eng")}},
+            {QStringLiteral("isbns"), QStringList{QStringLiteral("9780142410349")}},
+            {QStringLiteral("subjects"), QStringList{QStringLiteral("Foxes"), QStringLiteral("Children's fiction")}},
+            {QStringLiteral("cover_url"), QStringLiteral("https://covers.openlibrary.org/b/id/12345-M.jpg")},
+        };
+        host.setResult(QStringLiteral("openlibrary"), book, {}, {}, QStringLiteral("OpenLibrary"), true);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+        QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("hidden"));
+        QVERIFY(host.structuredModel()->subtitle().contains(QStringLiteral("Roald Dahl")));
+        host.setPalette(makePalette(true));
+        QCoreApplication::processEvents();
+        QTest::qWait(25);
+        QVERIFY(host.grab().toImage().pixelColor(2, 2).lightness() < 80);
+#endif
+    }
 };
 
 int main(int argc, char **argv)

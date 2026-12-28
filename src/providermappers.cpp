@@ -309,6 +309,204 @@ QVariantMap mapAnimeDetail(const SearchResult &result,
     view.insert(QStringLiteral("externalLinks"), links);
     return view;
 }
+
+QVariantMap mapTmdb(const SearchResult &result, const ResultMetadata &, const ResultContent &, const QString &)
+{
+    const auto &extra = result.additionalData;
+    QVariantMap view;
+    view.insert(QStringLiteral("title"), result.title);
+    view.insert(QStringLiteral("canonicalUrl"), result.url);
+    view.insert(QStringLiteral("description"), result.description);
+    view.insert(QStringLiteral("artworkUrl"), extra.value(QStringLiteral("cover_url")).toString());
+    view.insert(QStringLiteral("attribution"), i18n("This product uses the TMDB API but is not endorsed or certified by TMDB."));
+
+    const QString origTitle = extra.value(QStringLiteral("original_title")).toString();
+    const QString origLang = extra.value(QStringLiteral("original_language")).toString();
+    QStringList sub;
+    if (!origTitle.isEmpty() && origTitle != result.title) sub.append(origTitle);
+    if (!origLang.isEmpty()) sub.append(i18n("Language: %1", origLang));
+    view.insert(QStringLiteral("subtitle"), sub.join(QStringLiteral(" · ")));
+
+    QStringList badges;
+    badges.append(result.type == QLatin1String("tvshow") ? i18n("TV Show") : i18n("Movie"));
+    const QString relDate = extra.value(QStringLiteral("release_date"), extra.value(QStringLiteral("first_air_date"))).toString();
+    if (!relDate.isEmpty()) badges.append(relDate);
+    if (extra.value(QStringLiteral("adult")).toBool()) badges.append(i18n("Adult"));
+    view.insert(QStringLiteral("badges"), badges);
+
+    QVariantList metrics;
+    const double voteAvg = extra.value(QStringLiteral("vote_average")).toDouble();
+    const int voteCount = extra.value(QStringLiteral("vote_count")).toInt();
+    if (voteAvg > 0.0) {
+        metrics.append(QVariantMap{
+            {QStringLiteral("label"), i18n("Rating")},
+            {QStringLiteral("value"), QStringLiteral("%1 / 10").arg(formatDecimal(voteAvg, 1))},
+            {QStringLiteral("detail"), voteCount > 0 ? i18n("%1 votes", voteCount) : QString()},
+        });
+    }
+    const double pop = extra.value(QStringLiteral("popularity")).toDouble();
+    if (pop > 0.0) {
+        metrics.append(QVariantMap{
+            {QStringLiteral("label"), i18n("Popularity")},
+            {QStringLiteral("value"), formatDecimal(pop, 1)},
+            {QStringLiteral("detail"), QString()},
+        });
+    }
+    view.insert(QStringLiteral("metrics"), metrics);
+    view.insert(QStringLiteral("genres"), extra.value(QStringLiteral("genres")).toStringList());
+
+    QVariantList links;
+    if (!result.url.isEmpty())
+        links.append(QVariantMap{{QStringLiteral("label"), i18n("TMDB Page")}, {QStringLiteral("url"), result.url}});
+    view.insert(QStringLiteral("externalLinks"), links);
+    return view;
+}
+
+QVariantMap mapOmdb(const SearchResult &result, const ResultMetadata &, const ResultContent &, const QString &)
+{
+    const auto &extra = result.additionalData;
+    QVariantMap view;
+    view.insert(QStringLiteral("title"), result.title);
+    view.insert(QStringLiteral("canonicalUrl"), result.url);
+    view.insert(QStringLiteral("description"), extra.value(QStringLiteral("plot"), result.description).toString());
+    view.insert(QStringLiteral("artworkUrl"), extra.value(QStringLiteral("cover_url")).toString());
+    view.insert(QStringLiteral("attribution"), i18n("Data provided by OMDb / IMDb."));
+
+    QStringList badges;
+    if (!result.type.isEmpty()) badges.append(result.type);
+    const QString year = extra.value(QStringLiteral("year")).toString();
+    if (!year.isEmpty()) badges.append(year);
+    const QString rated = extra.value(QStringLiteral("rated")).toString();
+    if (!rated.isEmpty()) badges.append(rated);
+    const QString runtime = extra.value(QStringLiteral("runtime")).toString();
+    if (!runtime.isEmpty()) badges.append(runtime);
+    const QString imdbId = extra.value(QStringLiteral("imdb_id"), result.id).toString();
+    if (!imdbId.isEmpty()) badges.append(imdbId);
+    view.insert(QStringLiteral("badges"), badges);
+
+    QVariantList metrics;
+    const QString imdbRating = extra.value(QStringLiteral("imdb_rating")).toString();
+    if (!imdbRating.isEmpty())
+        metrics.append(QVariantMap{{QStringLiteral("label"), i18n("IMDb")}, {QStringLiteral("value"), imdbRating + QStringLiteral(" / 10")}, {QStringLiteral("detail"), QString()}});
+    const QString metascore = extra.value(QStringLiteral("metascore")).toString();
+    if (!metascore.isEmpty())
+        metrics.append(QVariantMap{{QStringLiteral("label"), i18n("Metascore")}, {QStringLiteral("value"), metascore + QStringLiteral(" / 100")}, {QStringLiteral("detail"), QString()}});
+    view.insert(QStringLiteral("metrics"), metrics);
+
+    QVariantList facts;
+    const QString director = extra.value(QStringLiteral("director")).toString();
+    if (!director.isEmpty()) facts.append(QVariantMap{{QStringLiteral("label"), i18n("Director")}, {QStringLiteral("value"), director}});
+    const QString actors = extra.value(QStringLiteral("actors")).toString();
+    if (!actors.isEmpty()) facts.append(QVariantMap{{QStringLiteral("label"), i18n("Cast")}, {QStringLiteral("value"), actors}});
+    view.insert(QStringLiteral("facts"), facts);
+
+    const QString genreRaw = extra.value(QStringLiteral("genre")).toString();
+    if (!genreRaw.isEmpty()) {
+        QStringList genres;
+        for (const QString &g : genreRaw.split(QLatin1Char(','), Qt::SkipEmptyParts))
+            genres.append(g.trimmed());
+        view.insert(QStringLiteral("genres"), genres);
+    }
+
+    QVariantList links;
+    if (!result.url.isEmpty())
+        links.append(QVariantMap{{QStringLiteral("label"), i18n("IMDb Page")}, {QStringLiteral("url"), result.url}});
+    view.insert(QStringLiteral("externalLinks"), links);
+    return view;
+}
+
+QVariantMap mapTvMaze(const SearchResult &result, const ResultMetadata &, const ResultContent &, const QString &)
+{
+    const auto &extra = result.additionalData;
+    QVariantMap view;
+    view.insert(QStringLiteral("title"), result.title);
+    view.insert(QStringLiteral("canonicalUrl"), result.url);
+    view.insert(QStringLiteral("description"), extra.value(QStringLiteral("full_summary"), result.description).toString());
+    view.insert(QStringLiteral("artworkUrl"), extra.value(QStringLiteral("cover_url")).toString());
+    view.insert(QStringLiteral("attribution"), i18n("Data provided by TVMaze.com."));
+
+    QStringList badges;
+    badges.append(i18n("TV Show"));
+    const QString status = extra.value(QStringLiteral("status")).toString();
+    if (!status.isEmpty()) badges.append(status);
+    const QString lang = extra.value(QStringLiteral("language")).toString();
+    if (!lang.isEmpty()) badges.append(lang);
+    const QString premiered = extra.value(QStringLiteral("premiered")).toString();
+    const QString ended = extra.value(QStringLiteral("ended")).toString();
+    if (!premiered.isEmpty() && !ended.isEmpty()) badges.append(QStringLiteral("%1 – %2").arg(premiered, ended));
+    else if (!premiered.isEmpty()) badges.append(premiered);
+    const int runtime = extra.value(QStringLiteral("runtime")).toInt();
+    if (runtime > 0) badges.append(i18n("%1 min", runtime));
+    view.insert(QStringLiteral("badges"), badges);
+
+    QVariantList metrics;
+    const double rating = extra.value(QStringLiteral("rating")).toDouble();
+    if (rating > 0.0)
+        metrics.append(QVariantMap{{QStringLiteral("label"), i18n("Rating")}, {QStringLiteral("value"), QStringLiteral("%1 / 10").arg(formatDecimal(rating, 1))}, {QStringLiteral("detail"), QString()}});
+    view.insert(QStringLiteral("metrics"), metrics);
+
+    QVariantList sched;
+    const QString network = extra.value(QStringLiteral("network")).toString();
+    if (!network.isEmpty())
+        sched.append(QVariantMap{{QStringLiteral("label"), i18n("Network")}, {QStringLiteral("value"), network}});
+    const QStringList days = extra.value(QStringLiteral("schedule_days")).toStringList();
+    const QString time = extra.value(QStringLiteral("schedule_time")).toString();
+    if (!days.isEmpty() || !time.isEmpty()) {
+        const QString combined = QStringList{days.join(QStringLiteral(", ")), time}.join(QStringLiteral(" ")).trimmed();
+        sched.append(QVariantMap{{QStringLiteral("label"), i18n("Schedule")}, {QStringLiteral("value"), combined}});
+    }
+    view.insert(QStringLiteral("scheduleFacts"), sched);
+    view.insert(QStringLiteral("genres"), extra.value(QStringLiteral("genres")).toStringList());
+
+    QVariantList links;
+    const QString official = extra.value(QStringLiteral("official_site")).toString();
+    if (!official.isEmpty())
+        links.append(QVariantMap{{QStringLiteral("label"), i18n("Official Website")}, {QStringLiteral("url"), official}});
+    if (!result.url.isEmpty())
+        links.append(QVariantMap{{QStringLiteral("label"), i18n("TVMaze Page")}, {QStringLiteral("url"), result.url}});
+    view.insert(QStringLiteral("externalLinks"), links);
+    return view;
+}
+
+QVariantMap mapOpenLibrary(const SearchResult &result, const ResultMetadata &, const ResultContent &, const QString &)
+{
+    const auto &extra = result.additionalData;
+    QVariantMap view;
+    view.insert(QStringLiteral("title"), result.title);
+    view.insert(QStringLiteral("canonicalUrl"), result.url);
+    view.insert(QStringLiteral("artworkUrl"), extra.value(QStringLiteral("cover_url")).toString());
+    view.insert(QStringLiteral("attribution"), i18n("Data provided by Open Library / Internet Archive."));
+
+    const QStringList authors = extra.value(QStringLiteral("authors")).toStringList();
+    view.insert(QStringLiteral("subtitle"), authors.isEmpty() ? QString() : i18n("By %1", authors.join(QStringLiteral(", "))));
+
+    QStringList badges;
+    badges.append(i18n("Book"));
+    const int year = extra.value(QStringLiteral("first_publish_year")).toInt();
+    if (year > 0) badges.append(i18n("First published %1", year));
+    const int editions = extra.value(QStringLiteral("edition_count")).toInt();
+    if (editions > 0) badges.append(i18n("%1 editions", editions));
+    view.insert(QStringLiteral("badges"), badges);
+
+    QVariantList facts;
+    const QStringList pubs = extra.value(QStringLiteral("publishers")).toStringList();
+    if (!pubs.isEmpty())
+        facts.append(QVariantMap{{QStringLiteral("label"), i18n("Publishers")}, {QStringLiteral("value"), pubs.join(QStringLiteral(", "))}});
+    const QStringList langs = extra.value(QStringLiteral("languages")).toStringList();
+    if (!langs.isEmpty())
+        facts.append(QVariantMap{{QStringLiteral("label"), i18n("Languages")}, {QStringLiteral("value"), langs.join(QStringLiteral(", "))}});
+    const QStringList isbns = extra.value(QStringLiteral("isbns")).toStringList();
+    if (!isbns.isEmpty())
+        facts.append(QVariantMap{{QStringLiteral("label"), i18n("ISBN")}, {QStringLiteral("value"), isbns.join(QStringLiteral(", "))}});
+    view.insert(QStringLiteral("facts"), facts);
+    view.insert(QStringLiteral("subjects"), extra.value(QStringLiteral("subjects")).toStringList());
+
+    QVariantList links;
+    if (!result.url.isEmpty())
+        links.append(QVariantMap{{QStringLiteral("label"), i18n("Open Library Page")}, {QStringLiteral("url"), result.url}});
+    view.insert(QStringLiteral("externalLinks"), links);
+    return view;
+}
 } // namespace
 
 void ProviderMappers::registerBuiltinExperimentalSpecs()
@@ -359,6 +557,50 @@ void ProviderMappers::registerBuiltinExperimentalSpecs()
         spec.mapper = [](const SearchResult &r, const ResultMetadata &m, const ResultContent &c, const QString &p) {
             return mapAnimeDetail(r, m, c, p, true);
         };
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("themoviedb");
+        spec.providerId = QStringLiteral("themoviedb");
+        spec.displayName = i18n("TheMovieDB (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/ScreenMediaView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("movie"), QStringLiteral("tvshow")};
+        spec.mapper = mapTmdb;
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("omdb");
+        spec.providerId = QStringLiteral("omdb");
+        spec.displayName = i18n("OMDb (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/ScreenMediaView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("movie"), QStringLiteral("series")};
+        spec.mapper = mapOmdb;
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("tvmaze");
+        spec.providerId = QStringLiteral("tvmaze");
+        spec.displayName = i18n("TVMaze (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/TvMazeView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("tvshow")};
+        spec.mapper = mapTvMaze;
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("openlibrary");
+        spec.providerId = QStringLiteral("openlibrary");
+        spec.displayName = i18n("OpenLibrary (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/BookDetailView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("book")};
+        spec.mapper = mapOpenLibrary;
         PresentationRegistry::registerSpec(std::move(spec));
     }
 }

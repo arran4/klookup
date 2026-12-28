@@ -1,5 +1,6 @@
 #include "isolatedguitest.h"
 #include "../providers/mangabaka/provider_mangabaka.h"
+#include "../src/mangabakaexperimentalwidget.h"
 #include "../src/searchtab.h"
 #include "../src/settingsdialog.h"
 #include <KConfigGroup>
@@ -472,7 +473,9 @@ void TestProviderMangaBaka::testPaginationAndLazyDetails()
     tab.loadDetails();                     // coalesces with the selection request
     QCOMPARE(provider->mockNam->lastUrl.path(), QStringLiteral("/v2/series/1"));
     QCOMPARE(QUrlQuery(provider->mockNam->lastUrl).queryItemValue(QStringLiteral("schema")), QStringLiteral("full"));
-    QTRY_VERIFY(tab.findChild<QTextBrowser *>()->toPlainText().contains(synopsis));
+    auto *mbSurface = tab.findChild<MangaBakaExperimentalWidget *>(QStringLiteral("mangaBakaExperimentalSurface"));
+    QVERIFY(mbSurface != nullptr);
+    QTRY_VERIFY(mbSurface->model()->synopsis().contains(synopsis));
     QVERIFY(tab.findChild<QPushButton *>(QStringLiteral("loadDetails"))->isHidden());
     tab.loadMore(provider->id());
     QCOMPARE(provider->mockNam->replies.size(), 4);
@@ -750,14 +753,21 @@ void TestProviderMangaBaka::testSameTitleDifferentFormatsAndIdentity()
     QCOMPARE(wikiGroup->childCount(), 1);
     QCOMPARE(wikiGroup->child(0)->text(0), QStringLiteral("Example Series"));
 
+    auto *mbSurface = tab.findChild<MangaBakaExperimentalWidget *>(QStringLiteral("mangaBakaExperimentalSurface"));
+    QVERIFY(mbSurface != nullptr);
     tree->setCurrentItem(mbGroup->child(0));
     QMetaObject::invokeMethod(&tab, "onResultClicked", Q_ARG(QTreeWidgetItem *, mbGroup->child(0)), Q_ARG(int, 0));
-    QVERIFY(details->toPlainText().contains(QStringLiteral("Manga adaptation description.")));
+    QVERIFY(mbSurface->model()->synopsis().contains(QStringLiteral("Manga adaptation description.")));
 
     tree->setCurrentItem(mbGroup->child(1));
     QMetaObject::invokeMethod(&tab, "onResultClicked", Q_ARG(QTreeWidgetItem *, mbGroup->child(1)), Q_ARG(int, 0));
-    QVERIFY(details->toPlainText().contains(QStringLiteral("Original novel description.")));
+    QVERIFY(mbSurface->model()->synopsis().contains(QStringLiteral("Original novel description.")));
 }
 
-int main(int argc, char **argv) { return runIsolatedGuiTest<TestProviderMangaBaka>(argc, argv); }
+int main(int argc, char **argv)
+{
+    if (qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen") && !qEnvironmentVariableIsSet("QQUICK_BACKEND"))
+        qputenv("QQUICK_BACKEND", "software");
+    return runIsolatedGuiTest<TestProviderMangaBaka>(argc, argv);
+}
 #include "test_provider_mangabaka.moc"

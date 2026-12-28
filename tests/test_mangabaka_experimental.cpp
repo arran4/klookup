@@ -3,7 +3,6 @@
 
 #include "isolatedguitest.h"
 #include "../providers/mangabaka/provider_mangabaka.h"
-#include "../providers/mangabaka/provider_mangabaka_experimental.h"
 #include "mangabakaexperimentalmodel.h"
 #include "mangabakaexperimentalwidget.h"
 #include "providerdefaults.h"
@@ -192,24 +191,6 @@ public:
     CountingMockNam *mockNam = nullptr;
 };
 
-class HookedMangaBakaExperimental final : public ProviderMangaBakaExperimental
-{
-public:
-    explicit HookedMangaBakaExperimental(QObject *parent = nullptr)
-        : ProviderMangaBakaExperimental(parent)
-    {
-        mockNam = new CountingMockNam(this);
-        m_nam = mockNam;
-        m_forceSharedCacheForTesting = true;
-    }
-    void setManualNam(ManualMockNam *manual)
-    {
-        m_nam = manual;
-        m_forceSharedCacheForTesting = true;
-    }
-    CountingMockNam *mockNam = nullptr;
-};
-
 // Modeled directly on live https://api.mangabaka.org/v2/series/{id}?schema=full responses.
 QByteArray realApiV2RichSeriesJson()
 {
@@ -334,6 +315,7 @@ private slots:
         MangaBakaExperimentalModel::clearSessionOverrides();
         auto cfg = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
         cfg->deleteGroup(QStringLiteral("DisplayPreferences"));
+        cfg->deleteGroup(QStringLiteral("DisplayPreferences-mangabaka"));
         cfg->deleteGroup(QStringLiteral("DisplayPreferences-mangabaka_experimental"));
         cfg->deleteGroup(QStringLiteral("Languages"));
         cfg->deleteGroup(QStringLiteral("Providers"));
@@ -343,36 +325,57 @@ private slots:
         cfg->sync();
     }
 
-    void testCoexistenceDefaultPolicyAndIndependentOptions()
+    void testCanonicalPolicyMigrationAndIndependentOptions()
     {
         ProviderMangaBaka standard;
-        ProviderMangaBakaExperimental exp;
         QCOMPARE(standard.id(), QStringLiteral("mangabaka"));
-        QCOMPARE(exp.id(), QStringLiteral("mangabaka_experimental"));
-        QVERIFY(standard.name() != exp.name());
-
+        QCOMPARE(standard.name(), QStringLiteral("MangaBaka"));
         QVERIFY(ProviderDefaults::enabled(QStringLiteral("mangabaka")));
-#ifdef KLOOKUP_HAS_QML_MANGABAKA
-        QVERIFY(ProviderDefaults::enabled(QStringLiteral("mangabaka_experimental")));
-#else
-        QVERIFY(!ProviderDefaults::enabled(QStringLiteral("mangabaka_experimental")));
-#endif
 
-        // Explicit user disablement persists through ProviderDefaults & ProviderEligibility
+        // Explicit user disablement persists through ProviderDefaults & ProviderEligibility,
+        // and legacy mangabaka_experimental_Enabled=true must never re-enable it.
         KConfigGroup providerSettings(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Providers"));
-        providerSettings.writeEntry(QStringLiteral("mangabaka_experimental_Enabled"), false);
+        providerSettings.writeEntry(QStringLiteral("mangabaka_Enabled"), false);
+        providerSettings.writeEntry(QStringLiteral("mangabaka_experimental_Enabled"), true);
         providerSettings.sync();
-        QVERIFY(!ProviderDefaults::enabled(providerSettings, QStringLiteral("mangabaka_experimental")));
+        QVERIFY(!ProviderDefaults::enabled(providerSettings, QStringLiteral("mangabaka")));
         const auto decision = ProviderEligibility::resolve(
             providerSettings,
             KConfigGroup(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("ProviderGroups")),
-            QStringLiteral("mangabaka_experimental"),
-            ProviderClassification::builtin(QStringLiteral("mangabaka_experimental")));
+            QStringLiteral("mangabaka"),
+            ProviderClassification::builtin(QStringLiteral("mangabaka")));
         QVERIFY(!decision.enabled);
-        QVERIFY(!ProviderDefaults::reason(QStringLiteral("mangabaka_experimental")).isEmpty());
 
-        // Format options are saved independently per provider in SettingsDialog
-        SettingsDialog dialog({&standard, &exp});
+        // Legacy Provider-mangabaka_experimental/Formats migrates when canonical group has none
+        {
+            KConfigGroup legacyFmt(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Provider-mangabaka_experimental"));
+            legacyFmt.writeEntry(QStringLiteral("Formats"), QStringList{QStringLiteral("manhwa")});
+            legacyFmt.sync();
+            ProviderMangaBaka migrated;
+            QCOMPARE(migrated.formats(), QStringList{QStringLiteral("manhwa")});
+        }
+
+        // Legacy DisplayPreferences-mangabaka_experimental migrates when canonical group has none,
+        // without overriding explicit DisplayPreferences-mangabaka entries.
+        {
+            KConfigGroup legacyDisp(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("DisplayPreferences-mangabaka_experimental"));
+            legacyDisp.writeEntry(QStringLiteral("MinimumTagWeight"), QStringLiteral("recurrent"));
+            legacyDisp.writeEntry(QStringLiteral("IncludeUnweightedTags"), false);
+            legacyDisp.sync();
+            const auto loaded = MangaBakaExperimentalModel::loadEffectivePreferences(QStringLiteral("mangabaka"));
+            QCOMPARE(loaded.minimumTagWeight, QStringLiteral("recurrent"));
+            QVERIFY(!loaded.includeUnweightedTags);
+
+            KConfigGroup canonicalDisp(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("DisplayPreferences-mangabaka"));
+            canonicalDisp.writeEntry(QStringLiteral("MinimumTagWeight"), QStringLiteral("core"));
+            canonicalDisp.sync();
+            const auto canonicalLoaded = MangaBakaExperimentalModel::loadEffectivePreferences(QStringLiteral("mangabaka"));
+            QCOMPARE(canonicalLoaded.minimumTagWeight, QStringLiteral("core"));
+            QVERIFY(canonicalLoaded.includeUnweightedTags);
+        }
+
+        // Format options are saved to canonical Provider-mangabaka in SettingsDialog
+        SettingsDialog dialog({&standard});
         auto *list = dialog.findChild<QListWidget *>(QStringLiteral("nativeProviders"));
         QVERIFY(list != nullptr);
         list->setCurrentRow(0);
@@ -390,16 +393,13 @@ private slots:
         dialog.button(QDialogButtonBox::Apply)->click();
 
         QCOMPARE(standard.formats(), QStringList({QStringLiteral("novel")}));
-        QVERIFY(exp.formats().isEmpty());
         ProviderMangaBaka reloadedStd;
-        ProviderMangaBakaExperimental reloadedExp;
         QCOMPARE(reloadedStd.formats(), QStringList({QStringLiteral("novel")}));
-        QVERIFY(reloadedExp.formats().isEmpty());
     }
 
     void testRealApiV2TagsWeightsHierarchySpoilersAndFiltering()
     {
-        HookedMangaBakaExperimental provider;
+        HookedMangaBaka provider;
         provider.mockNam->nextBody = realApiV2RichSeriesJson();
 
         QSignalSpy detailSpy(&provider, &SearchProvider::detailsCompleted);
@@ -437,22 +437,29 @@ private slots:
         QCOMPARE(tierCounts.value(QStringLiteral("unweighted")).toInt(), 3);
         QCOMPARE(tierCounts.value(QStringLiteral("unknown")).toInt(), 1);
 
-        // Default: minimumTagWeight == "defining", showImpliedTags == false, revealSpoilers == false
+        // Default: minimumTagWeight == "defining", includeUnweightedTags == true, showImpliedTags == false, revealSpoilers == false
         QCOMPARE(model.minimumTagWeight(), QStringLiteral("defining"));
+        QVERIFY(model.includeUnweightedTags());
+        QCOMPARE(model.unweightedTagCount(), 3);
+        QCOMPARE(model.hiddenUnweightedCount(), 0);
         QVERIFY(!model.showImpliedTags());
         QVERIFY(!model.revealSpoilers());
-        QCOMPARE(model.hiddenImpliedCount(), 1); // Tragic Past (defining, implied)
-        QCOMPARE(model.visibleTagCount(), 4);    // Adventure, Tragedy (spoiler genre), Character Death (spoiler), Kuudere
+        QCOMPARE(model.hiddenImpliedCount(), 2); // Tragic Past (defining, implied) + Kuudere Characters (unweighted, implied)
+        // Core(2) + Defining explicit(2) + Unweighted explicit(2: Cycle Alpha, Cycle Beta)
+        QCOMPARE(model.visibleTagCount(), 6);
 
         // Grouped hierarchy: Genres first, then sorted taxonomy categories with subPath
+        // (Cycle Alpha and Cycle Beta have no name_path, and cycle reconstruction stops at visited node.)
         const QVariantList groups = model.visibleTagGroups();
-        QCOMPARE(groups.size(), 3);
+        QCOMPARE(groups.size(), 5);
         QCOMPARE(groups.at(0).toMap().value(QStringLiteral("category")).toString(), QStringLiteral("Genres"));
         QCOMPARE(groups.at(0).toMap().value(QStringLiteral("tags")).toList().size(), 2);
         QCOMPARE(groups.at(1).toMap().value(QStringLiteral("category")).toString(), QStringLiteral("Character Archetype"));
         const QVariantMap kuudere = groups.at(1).toMap().value(QStringLiteral("tags")).toList().first().toMap();
         QCOMPARE(kuudere.value(QStringLiteral("subPath")).toString(), QStringLiteral("Dere Types"));
-        QCOMPARE(groups.at(2).toMap().value(QStringLiteral("category")).toString(), QStringLiteral("Narrative Tropes"));
+        QCOMPARE(groups.at(2).toMap().value(QStringLiteral("category")).toString(), QStringLiteral("Cycle Alpha"));
+        QCOMPARE(groups.at(3).toMap().value(QStringLiteral("category")).toString(), QStringLiteral("Cycle Beta"));
+        QCOMPARE(groups.at(4).toMap().value(QStringLiteral("category")).toString(), QStringLiteral("Narrative Tropes"));
 
         // Spoiler masking: Tragedy & Character Death are masked, never leaked by selectTag or text filter
         int charDeathIdx = -1;
@@ -481,9 +488,9 @@ private slots:
         QCOMPARE(model.visibleTagCount(), 0);
         model.setTagFilterText({});
 
-        // Enabling implied tags shows Tragic Past, without leaking masked implier Character Death
+        // Enabling implied tags shows Tragic Past & Kuudere Characters, without leaking masked implier Character Death
         model.setShowImpliedTags(true);
-        QCOMPARE(model.visibleTagCount(), 5);
+        QCOMPARE(model.visibleTagCount(), 8);
         for (const QVariant &tv : model.visibleTags()) {
             const QVariantMap tm = tv.toMap();
             if (tm.value(QStringLiteral("id")).toInt() == 898) {
@@ -513,9 +520,10 @@ private slots:
         model.setTagFilterText({});
 
         // Selectable minimum-weight levels across all 5 official tiers + All (including unknown)
+        // While includeUnweightedTags is true, all 3 unweighted tags remain visible independently of minimumTagWeight.
         model.setShowImpliedTags(true);
         model.setMinimumTagWeight(QStringLiteral("core"));
-        QCOMPARE(model.visibleTagCount(), 2);
+        QCOMPARE(model.visibleTagCount(), 5); // 2 core + 3 unweighted
 
         // Text filter does NOT bypass minimumTagWeight; instead reports hiddenMatchesBelowWeightCount
         model.setTagFilterText(QStringLiteral("Dark Fantasy"));
@@ -523,13 +531,18 @@ private slots:
         QCOMPARE(model.hiddenMatchesBelowWeightCount(), 1);
         model.setTagFilterText({});
 
+        // Unweighted toggle controls unweighted tags independently of weighted threshold
+        model.setIncludeUnweightedTags(false);
+        QCOMPARE(model.visibleTagCount(), 2); // 2 core only
+        QCOMPARE(model.hiddenUnweightedCount(), 3);
         model.setMinimumTagWeight(QStringLiteral("defining"));
         QCOMPARE(model.visibleTagCount(), 5);
         model.setMinimumTagWeight(QStringLiteral("recurrent"));
         QCOMPARE(model.visibleTagCount(), 6);
         model.setMinimumTagWeight(QStringLiteral("incidental"));
         QCOMPARE(model.visibleTagCount(), 9);
-        model.setMinimumTagWeight(QStringLiteral("unweighted"));
+        model.setIncludeUnweightedTags(true);
+        QCOMPARE(model.hiddenUnweightedCount(), 0);
         QCOMPARE(model.visibleTagCount(), 12);
         model.setMinimumTagWeight(QStringLiteral("all"));
         QCOMPARE(model.visibleTagCount(), 13);
@@ -585,7 +598,7 @@ private slots:
 
     void testSparseMetadataAndPreferencesHierarchy()
     {
-        HookedMangaBakaExperimental provider;
+        HookedMangaBaka provider;
         provider.mockNam->nextBody = sparseSeriesJson();
         QSignalSpy spy(&provider, &SearchProvider::detailsCompleted);
         provider.requestDetails(QStringLiteral("777"), QString(), 1);
@@ -630,7 +643,7 @@ private slots:
 
     void testArtworkPolicyAndSecurity()
     {
-        HookedMangaBakaExperimental provider;
+        HookedMangaBaka provider;
         provider.mockNam->nextBody = realApiV2RichSeriesJson();
         QSignalSpy spy(&provider, &SearchProvider::detailsCompleted);
         provider.requestDetails(QStringLiteral("1995"), QString(), 1);
@@ -667,9 +680,9 @@ private slots:
 
         // Reject non-HTTPS cover URL
         SearchResult httpCover = details.result;
-        QVariantMap payload = httpCover.additionalData.value(QStringLiteral("mangabaka_experimental_v2")).toMap();
+        QVariantMap payload = httpCover.additionalData.value(QStringLiteral("mangabaka_v2")).toMap();
         payload.insert(QStringLiteral("cover_url"), QStringLiteral("http://insecure.example.org/cover.jpg"));
-        httpCover.additionalData.insert(QStringLiteral("mangabaka_experimental_v2"), payload);
+        httpCover.additionalData.insert(QStringLiteral("mangabaka_v2"), payload);
         model.setResult(httpCover, details.metadata, details.content, provider.name());
         model.loadArtwork();
         QCOMPARE(model.artworkState(), QStringLiteral("error"));
@@ -679,21 +692,21 @@ private slots:
     void testSearchTabQmlLightDarkAndFallback()
     {
         SearchTab tab(QStringLiteral("Frieren"));
-        HookedMangaBakaExperimental expProv;
-        expProv.mockNam->nextBody = realApiV2RichSeriesJson();
-        QSignalSpy spy(&expProv, &SearchProvider::detailsCompleted);
-        expProv.requestDetails(QStringLiteral("1995"), QString(), 9);
+        HookedMangaBaka mbProv;
+        mbProv.mockNam->nextBody = realApiV2RichSeriesJson();
+        QSignalSpy spy(&mbProv, &SearchProvider::detailsCompleted);
+        mbProv.requestDetails(QStringLiteral("1995"), QString(), 9);
         QTRY_COMPARE(spy.count(), 1);
         const auto expDetails = spy.first().at(1).value<SearchDetails>();
 
-        SearchResult stdResult;
-        stdResult.id = QStringLiteral("100");
-        stdResult.title = QStringLiteral("Standard MangaBaka");
-        stdResult.description = QStringLiteral("Standard HTML summary.");
-        stdResult.type = QStringLiteral("Manga");
+        SearchResult genericResult;
+        genericResult.id = QStringLiteral("100");
+        genericResult.title = QStringLiteral("Generic Result");
+        genericResult.description = QStringLiteral("Standard HTML summary.");
+        genericResult.type = QStringLiteral("Article");
 
-        tab.addResults(QStringLiteral("MangaBaka"), {stdResult}, QStringLiteral("mangabaka"));
-        tab.addResults(QStringLiteral("MangaBaka Experimental"), {expDetails.result}, QStringLiteral("mangabaka_experimental"));
+        tab.addResults(QStringLiteral("Wikipedia"), {genericResult}, QStringLiteral("wikipedia"));
+        tab.addResults(QStringLiteral("MangaBaka"), {expDetails.result}, QStringLiteral("mangabaka"));
 
         auto *tree = tab.findChild<QTreeWidget *>(QStringLiteral("resultsTree"));
         auto *summaryStack = tab.findChild<QStackedWidget *>(QStringLiteral("detailSummaryStack"));
@@ -701,14 +714,14 @@ private slots:
         auto *expView = tab.findChild<MangaBakaExperimentalWidget *>(QStringLiteral("mangaBakaExperimentalSurface"));
         QVERIFY(tree && summaryStack && stdView && expView);
 
-        // Selecting standard MangaBaka uses unchanged QTextBrowser page
+        // Selecting non-MangaBaka provider uses unchanged QTextBrowser page
         auto *stdItem = tree->topLevelItem(0)->child(0);
         tree->setCurrentItem(stdItem);
         emit tree->itemClicked(stdItem, 0);
         QCOMPARE(summaryStack->currentWidget(), stdView);
         QVERIFY(stdView->toPlainText().contains(QStringLiteral("Standard HTML summary.")));
 
-        // Selecting MangaBaka Experimental activates QML or HTML fallback cleanly
+        // Selecting canonical MangaBaka activates QML or HTML fallback cleanly
         auto *expItem = tree->topLevelItem(1)->child(0);
         tree->setCurrentItem(expItem);
         emit tree->itemClicked(expItem, 0);
@@ -725,8 +738,8 @@ private slots:
         QVERIFY(rootObj != nullptr);
 
         for (const char *name : {"weightFilter_core", "weightFilter_defining", "weightFilter_recurrent",
-                                 "weightFilter_incidental", "weightFilter_all", "tagFilterInput",
-                                 "toggleImpliedTagsButton", "toggleSpoilersButton", "externalLinksCard"}) {
+                                 "weightFilter_incidental", "weightFilter_all", "includeUnweightedButton",
+                                 "tagFilterInput", "toggleImpliedTagsButton", "toggleSpoilersButton", "externalLinksCard"}) {
             QVERIFY2(rootObj->findChild<QQuickItem *>(QString::fromLatin1(name)) != nullptr, name);
         }
 
@@ -743,7 +756,7 @@ private slots:
 #endif
 
         // Light and Dark theme rendering in ResultDetailWindow
-        ResultDetailWindow win(expDetails.result, QStringLiteral("MangaBaka Experimental"), expDetails.metadata, expDetails.content);
+        ResultDetailWindow win(expDetails.result, QStringLiteral("MangaBaka"), expDetails.metadata, expDetails.content);
         win.resize(920, 760);
         auto *winExp = win.findChild<MangaBakaExperimentalWidget *>(QStringLiteral("mangaBakaExperimentalSurface"));
         QVERIFY(winExp != nullptr);
@@ -780,7 +793,7 @@ private slots:
 #ifndef KLOOKUP_HAS_QML_MANGABAKA
         QSKIP("Qt Quick presentation is not built");
 #else
-        HookedMangaBakaExperimental provider;
+        HookedMangaBaka provider;
         provider.mockNam->nextBody = realApiV2RichSeriesJson();
         QSignalSpy spy(&provider, &SearchProvider::detailsCompleted);
         provider.requestDetails(QStringLiteral("1995"), QString(), 9);
@@ -788,7 +801,7 @@ private slots:
         const auto details = spy.first().at(1).value<SearchDetails>();
         MangaBakaExperimentalWidget widget;
         widget.resize(440, 260);
-        widget.setResult(details.result, details.metadata, details.content, QStringLiteral("MangaBaka Experimental"));
+        widget.setResult(details.result, details.metadata, details.content, QStringLiteral("MangaBaka"));
         widget.show();
         QVERIFY2(widget.isUsingQml(), qPrintable(widget.qmlErrors().join(QLatin1Char('\n'))));
         auto *quick = widget.findChild<QQuickWidget *>(QStringLiteral("mangaBakaExperimentalQuickView"));
@@ -819,81 +832,81 @@ private slots:
     void testSharedCacheCoalescingCancellationTtlAndBounds()
     {
         HookedMangaBaka standard;
-        HookedMangaBakaExperimental experimental;
+        HookedMangaBaka second;
         ManualMockNam manualNam;
         standard.setManualNam(&manualNam);
-        experimental.setManualNam(&manualNam);
+        second.setManualNam(&manualNam);
 
         const QByteArray searchJson =
             QByteArrayLiteral("{\"data\":[{\"id\":1995,\"titles\":[{\"language\":\"en\",\"title\":\"Frieren\",\"is_primary\":true}],\"type\":\"manga\"}]}");
 
-        // 1. Concurrent identical search requests coalesce to 1 HTTP request while preserving independent decoration
+        // 1. Concurrent identical search requests coalesce to 1 HTTP request
         QSignalSpy stdSearchSpy(&standard, &SearchProvider::pageCompleted);
-        QSignalSpy expSearchSpy(&experimental, &SearchProvider::pageCompleted);
+        QSignalSpy secondSearchSpy(&second, &SearchProvider::pageCompleted);
         standard.requestPage(QStringLiteral("frieren"), QString(), 1);
-        experimental.requestPage(QStringLiteral("frieren"), QString(), 2);
+        second.requestPage(QStringLiteral("frieren"), QString(), 2);
         QCOMPARE(manualNam.requests, 1);
         QCOMPARE(ProviderMangaBaka::sharedCacheNetworkRequestCount(), 1);
         manualNam.replies.last()->finishWith(searchJson);
         QTRY_COMPARE(stdSearchSpy.count(), 1);
-        QTRY_COMPARE(expSearchSpy.count(), 1);
+        QTRY_COMPARE(secondSearchSpy.count(), 1);
         QCOMPARE(manualNam.requests, 1);
-        QVERIFY(!MangaBakaExperimentalModel::isExperimentalResult(standard.id(), stdSearchSpy.first().at(1).value<SearchPage>().results.first()));
-        QVERIFY(MangaBakaExperimentalModel::isExperimentalResult(experimental.id(), expSearchSpy.first().at(1).value<SearchPage>().results.first()));
+        QVERIFY(MangaBakaExperimentalModel::isExperimentalResult(standard.id(), stdSearchSpy.first().at(1).value<SearchPage>().results.first()));
+        QVERIFY(MangaBakaExperimentalModel::isExperimentalResult(second.id(), secondSearchSpy.first().at(1).value<SearchPage>().results.first()));
 
         // 2. Concurrent identical detail requests coalesce to 1 HTTP request
         QSignalSpy stdDetailSpy(&standard, &SearchProvider::detailsCompleted);
-        QSignalSpy expDetailSpy(&experimental, &SearchProvider::detailsCompleted);
+        QSignalSpy secondDetailSpy(&second, &SearchProvider::detailsCompleted);
         standard.requestDetails(QStringLiteral("1995"), QString(), 3);
-        experimental.requestDetails(QStringLiteral("1995"), QString(), 4);
+        second.requestDetails(QStringLiteral("1995"), QString(), 4);
         QCOMPARE(manualNam.requests, 2);
         manualNam.replies.last()->finishWith(realApiV2RichSeriesJson());
         QTRY_COMPARE(stdDetailSpy.count(), 1);
-        QTRY_COMPARE(expDetailSpy.count(), 1);
-        QVERIFY(!MangaBakaExperimentalModel::isExperimentalResult(standard.id(), stdDetailSpy.first().at(1).value<SearchDetails>().result));
-        QVERIFY(MangaBakaExperimentalModel::isExperimentalResult(experimental.id(), expDetailSpy.first().at(1).value<SearchDetails>().result));
+        QTRY_COMPARE(secondDetailSpy.count(), 1);
+        QVERIFY(MangaBakaExperimentalModel::isExperimentalResult(standard.id(), stdDetailSpy.first().at(1).value<SearchDetails>().result));
+        QVERIFY(MangaBakaExperimentalModel::isExperimentalResult(second.id(), secondDetailSpy.first().at(1).value<SearchDetails>().result));
 
         // 3. Cancel one concurrent waiter mid-flight: remaining waiter still receives result
         QSignalSpy stdCancelSpy(&standard, &SearchProvider::pageCompleted);
-        QSignalSpy expSurviveSpy(&experimental, &SearchProvider::pageCompleted);
+        QSignalSpy secondSurviveSpy(&second, &SearchProvider::pageCompleted);
         standard.requestPage(QStringLiteral("concurrent-partial-cancel"), QString(), 5);
-        experimental.requestPage(QStringLiteral("concurrent-partial-cancel"), QString(), 6);
+        second.requestPage(QStringLiteral("concurrent-partial-cancel"), QString(), 6);
         QCOMPARE(manualNam.requests, 3);
         auto *partialReply = manualNam.replies.last().data();
         standard.cancelRequests();
         QVERIFY(!partialReply->aborted);
         partialReply->finishWith(searchJson);
-        QTRY_COMPARE(expSurviveSpy.count(), 1);
+        QTRY_COMPARE(secondSurviveSpy.count(), 1);
         QCoreApplication::processEvents();
         QCOMPARE(stdCancelSpy.count(), 0);
 
         // 4. Cancel ALL concurrent waiters mid-flight: underlying QNetworkReply is aborted
         QSignalSpy stdAllCancelSpy(&standard, &SearchProvider::pageCompleted);
-        QSignalSpy expAllCancelSpy(&experimental, &SearchProvider::pageCompleted);
+        QSignalSpy secondAllCancelSpy(&second, &SearchProvider::pageCompleted);
         standard.requestPage(QStringLiteral("concurrent-full-cancel"), QString(), 7);
-        experimental.requestPage(QStringLiteral("concurrent-full-cancel"), QString(), 8);
+        second.requestPage(QStringLiteral("concurrent-full-cancel"), QString(), 8);
         QCOMPARE(manualNam.requests, 4);
         QPointer<ManualMockReply> fullCancelReply = manualNam.replies.last();
         standard.cancelRequests();
         QVERIFY(fullCancelReply && !fullCancelReply->aborted);
-        experimental.cancelRequests();
+        second.cancelRequests();
         QVERIFY(!fullCancelReply || fullCancelReply->aborted);
         QCoreApplication::processEvents();
         QCOMPARE(stdAllCancelSpy.count(), 0);
-        QCOMPARE(expAllCancelSpy.count(), 0);
+        QCOMPARE(secondAllCancelSpy.count(), 0);
 
         // 5. Stale cached response guard: cancel queued cache hit before event loop ticks
-        QSignalSpy staleCancelSpy(&experimental, &SearchProvider::pageCompleted);
-        experimental.requestPage(QStringLiteral("frieren"), QString(), 9);
-        experimental.cancelRequests();
+        QSignalSpy staleCancelSpy(&second, &SearchProvider::pageCompleted);
+        second.requestPage(QStringLiteral("frieren"), QString(), 9);
+        second.cancelRequests();
         QCoreApplication::processEvents();
         QTest::qWait(20);
         QCOMPARE(staleCancelSpy.count(), 0);
 
         // Superseding a queued cache hit with a different query emits only the newer query
-        QSignalSpy supersedeSpy(&experimental, &SearchProvider::pageCompleted);
-        experimental.requestPage(QStringLiteral("frieren"), QString(), 10);
-        experimental.requestPage(QStringLiteral("supersede-query"), QString(), 11);
+        QSignalSpy supersedeSpy(&second, &SearchProvider::pageCompleted);
+        second.requestPage(QStringLiteral("frieren"), QString(), 10);
+        second.requestPage(QStringLiteral("supersede-query"), QString(), 11);
         QCOMPARE(manualNam.requests, 5);
         manualNam.replies.last()->finishWith(
             QByteArrayLiteral("{\"data\":[{\"id\":2020,\"titles\":[{\"language\":\"en\",\"title\":\"Newer\",\"is_primary\":true}],\"type\":\"manga\"}]}"));
@@ -906,8 +919,8 @@ private slots:
         countingNam.nextBody = searchJson;
         HookedMangaBaka countingStd;
         countingStd.mockNam->nextBody = searchJson;
-        HookedMangaBakaExperimental countingExp;
-        countingExp.mockNam->nextBody = searchJson;
+        HookedMangaBaka countingSecond;
+        countingSecond.mockNam->nextBody = searchJson;
         ProviderMangaBaka::setSharedCacheTtlMsForTesting(25);
 
         QSignalSpy ttlSpy(&countingStd, &SearchProvider::pageCompleted);
@@ -916,8 +929,8 @@ private slots:
         QCOMPARE(ProviderMangaBaka::sharedCacheNetworkRequestCount(), 1);
         QTest::qWait(50);
 
-        QSignalSpy ttlExpiredSpy(&countingExp, &SearchProvider::pageCompleted);
-        countingExp.requestPage(QStringLiteral("ttl-check"), QString(), 13);
+        QSignalSpy ttlExpiredSpy(&countingSecond, &SearchProvider::pageCompleted);
+        countingSecond.requestPage(QStringLiteral("ttl-check"), QString(), 13);
         QTRY_COMPARE(ttlExpiredSpy.count(), 1);
         QCOMPARE(ProviderMangaBaka::sharedCacheNetworkRequestCount(), 2);
 
@@ -931,18 +944,91 @@ private slots:
         }
         QCOMPARE(ProviderMangaBaka::sharedCacheNetworkRequestCount(), 35);
 
-        QSignalSpy newestHitSpy(&countingExp, &SearchProvider::pageCompleted);
-        countingExp.requestPage(QStringLiteral("bound-34"), QString(), 200);
+        QSignalSpy newestHitSpy(&countingSecond, &SearchProvider::pageCompleted);
+        countingSecond.requestPage(QStringLiteral("bound-34"), QString(), 200);
         QTRY_COMPARE(newestHitSpy.count(), 1);
         QCOMPARE(ProviderMangaBaka::sharedCacheNetworkRequestCount(), 35); // cache hit!
 
-        QSignalSpy oldestMissSpy(&countingExp, &SearchProvider::pageCompleted);
-        countingExp.requestPage(QStringLiteral("bound-0"), QString(), 201);
+        QSignalSpy oldestMissSpy(&countingSecond, &SearchProvider::pageCompleted);
+        countingSecond.requestPage(QStringLiteral("bound-0"), QString(), 201);
         QTRY_COMPARE(oldestMissSpy.count(), 1);
         QCOMPARE(ProviderMangaBaka::sharedCacheNetworkRequestCount(), 36); // evicted!
 
         ProviderMangaBaka::clearSharedCache();
         QCOMPARE(ProviderMangaBaka::sharedCacheNetworkRequestCount(), 0);
+    }
+
+    void testUnweightedTagsIndependentAndSpoilerSafe()
+    {
+        HookedMangaBaka provider;
+        provider.mockNam->nextBody = QByteArrayLiteral(
+            "{"
+            "  \"status\": 200,"
+            "  \"data\": {"
+            "    \"id\": 2026,"
+            "    \"rating\": 85.0,"
+            "    \"rating_count\": 0,"
+            "    \"titles\": [{\"language\": \"en\", \"title\": \"Unweighted Test\", \"is_primary\": true}],"
+            "    \"tags\": ["
+            "      {\"id\": 1, \"name\": \"CoreTag\", \"name_path\": \"Themes > CoreTag\", \"weight\": \"core\", \"is_explicit\": true, \"is_spoiler\": false},"
+            "      {\"id\": 2, \"name\": \"IncidentalTag\", \"name_path\": \"Themes > IncidentalTag\", \"weight\": \"incidental\", \"is_explicit\": true, \"is_spoiler\": false},"
+            "      {\"id\": 3, \"name\": \"UnweightedPlain\", \"name_path\": \"Meta > UnweightedPlain\", \"weight\": \"unweighted\", \"is_explicit\": true, \"is_spoiler\": false},"
+            "      {\"id\": 4, \"name\": \"UnweightedSpoiler\", \"name_path\": \"Meta > UnweightedSpoiler\", \"weight\": \"unweighted\", \"is_explicit\": true, \"is_spoiler\": true},"
+            "      {\"id\": 5, \"name\": \"UnweightedImplied\", \"name_path\": \"Meta > UnweightedImplied\", \"weight\": \"unweighted\", \"is_explicit\": false, \"implied_by_tag_ids\": [1]},"
+            "      {\"id\": 6, \"name\": \"MissingWeight\", \"name_path\": \"Meta > MissingWeight\", \"is_explicit\": true, \"is_spoiler\": false},"
+            "      {\"id\": 7, \"name\": \"FutureWeight\", \"name_path\": \"Meta > FutureWeight\", \"weight\": \"mythic\", \"is_explicit\": true, \"is_spoiler\": false}"
+            "    ]"
+            "  }"
+            "}");
+        QSignalSpy spy(&provider, &SearchProvider::detailsCompleted);
+        provider.requestDetails(QStringLiteral("2026"), QString(), 1);
+        QTRY_COMPARE(spy.count(), 1);
+        const SearchDetails details = spy.first().at(1).value<SearchDetails>();
+
+        MangaBakaExperimentalModel model;
+        model.setResult(details.result, details.metadata, details.content, provider.name());
+
+        // Rating trims trailing .0
+        QCOMPARE(model.ratingText(), QStringLiteral("85 / 100"));
+        QCOMPARE(model.ratingCount(), 0);
+
+        // By default: Core + UnweightedPlain + masked UnweightedSpoiler = 3
+        // Incidental, MissingWeight, FutureWeight excluded by weighted threshold; UnweightedImplied excluded by showImpliedTags=false.
+        QCOMPARE(model.visibleTagCount(), 3);
+        QCOMPARE(model.unweightedTagCount(), 3);
+        QCOMPARE(model.hiddenUnweightedCount(), 0);
+        QCOMPARE(model.hiddenImpliedCount(), 1);
+
+        // Unweighted spoiler must never leak via text filter
+        model.setTagFilterText(QStringLiteral("UnweightedSpoiler"));
+        QCOMPARE(model.visibleTagCount(), 0);
+        model.setTagFilterText({});
+
+        // Unweighted tags stay visible even at Core-only weighted threshold
+        model.setMinimumTagWeight(QStringLiteral("core"));
+        QCOMPARE(model.visibleTagCount(), 3);
+
+        // Disabling unweighted hides them independently without affecting Core
+        model.setIncludeUnweightedTags(false);
+        QCOMPARE(model.visibleTagCount(), 1);
+        QCOMPARE(model.hiddenUnweightedCount(), 2);
+
+        // Missing vs unknown vs incidental vs unweighted remain distinct
+        model.setIncludeUnweightedTags(true);
+        model.setShowImpliedTags(true);
+        model.setMinimumTagWeight(QStringLiteral("all"));
+        QCOMPARE(model.visibleTagCount(), 7);
+        bool sawMissing = false, sawUnknown = false, sawUnweighted = false;
+        for (const QVariant &tv : model.visibleTags()) {
+            const QVariantMap tm = tv.toMap();
+            if (tm.value(QStringLiteral("id")).toInt() == 6)
+                sawMissing = tm.value(QStringLiteral("isMissingWeight")).toBool() && !tm.value(QStringLiteral("isUnweighted")).toBool() && !tm.value(QStringLiteral("isUnknownWeight")).toBool();
+            if (tm.value(QStringLiteral("id")).toInt() == 7)
+                sawUnknown = tm.value(QStringLiteral("isUnknownWeight")).toBool() && !tm.value(QStringLiteral("isUnweighted")).toBool() && !tm.value(QStringLiteral("isMissingWeight")).toBool();
+            if (tm.value(QStringLiteral("id")).toInt() == 3)
+                sawUnweighted = tm.value(QStringLiteral("isUnweighted")).toBool() && !tm.value(QStringLiteral("isMissingWeight")).toBool() && !tm.value(QStringLiteral("isUnknownWeight")).toBool();
+        }
+        QVERIFY(sawMissing && sawUnknown && sawUnweighted);
     }
 };
 

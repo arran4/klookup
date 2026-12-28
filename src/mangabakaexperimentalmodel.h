@@ -50,6 +50,8 @@ class MangaBakaExperimentalModel : public QObject
     Q_PROPERTY(int visibleTagCount READ visibleTagCount NOTIFY tagsChanged)
     Q_PROPERTY(int hiddenByWeightCount READ hiddenByWeightCount NOTIFY tagsChanged)
     Q_PROPERTY(int hiddenLowerTierCount READ hiddenLowerTierCount NOTIFY tagsChanged)
+    Q_PROPERTY(int unweightedTagCount READ unweightedTagCount NOTIFY dataChanged)
+    Q_PROPERTY(int hiddenUnweightedCount READ hiddenUnweightedCount NOTIFY tagsChanged)
     Q_PROPERTY(int hiddenImpliedCount READ hiddenImpliedCount NOTIFY tagsChanged)
     Q_PROPERTY(int totalImpliedCount READ totalImpliedCount NOTIFY dataChanged)
     Q_PROPERTY(int spoilerTagCount READ spoilerTagCount NOTIFY dataChanged)
@@ -70,6 +72,7 @@ class MangaBakaExperimentalModel : public QObject
     // Interactive filter & display preferences (#144)
     Q_PROPERTY(bool expandAlternateTitles READ expandAlternateTitles WRITE setExpandAlternateTitles NOTIFY preferencesChanged)
     Q_PROPERTY(QString minimumTagWeight READ minimumTagWeight WRITE setMinimumTagWeight NOTIFY preferencesChanged)
+    Q_PROPERTY(bool includeUnweightedTags READ includeUnweightedTags WRITE setIncludeUnweightedTags NOTIFY preferencesChanged)
     Q_PROPERTY(bool showLowerTagTiers READ showLowerTagTiers WRITE setShowLowerTagTiers NOTIFY preferencesChanged)
     Q_PROPERTY(bool showImpliedTags READ showImpliedTags WRITE setShowImpliedTags NOTIFY preferencesChanged)
     Q_PROPERTY(bool revealSpoilers READ revealSpoilers WRITE setRevealSpoilers NOTIFY preferencesChanged)
@@ -104,6 +107,7 @@ public:
     struct DisplayPreferences {
         bool expandAlternateTitles = false;
         QString minimumTagWeight = QStringLiteral("defining");
+        bool includeUnweightedTags = true;
         bool showImpliedTags = false;
         bool revealSpoilers = false;
         bool autoLoadArtwork = false;
@@ -158,6 +162,8 @@ public:
     int visibleTagCount() const { return m_visibleTags.size(); }
     int hiddenByWeightCount() const { return m_hiddenByWeightCount; }
     int hiddenLowerTierCount() const { return m_hiddenByWeightCount; }
+    int unweightedTagCount() const { return m_unweightedTagCount; }
+    int hiddenUnweightedCount() const { return m_hiddenUnweightedCount; }
     int hiddenImpliedCount() const { return m_hiddenImpliedCount; }
     int totalImpliedCount() const { return m_totalImpliedCount; }
     int spoilerTagCount() const { return m_spoilerTagCount; }
@@ -179,6 +185,8 @@ public:
     void setExpandAlternateTitles(bool value);
     QString minimumTagWeight() const { return m_prefs.minimumTagWeight; }
     void setMinimumTagWeight(const QString &value);
+    bool includeUnweightedTags() const { return m_prefs.includeUnweightedTags; }
+    void setIncludeUnweightedTags(bool value);
     bool showLowerTagTiers() const { return m_prefs.minimumTagWeight == QLatin1String("all"); }
     void setShowLowerTagTiers(bool value);
     bool showImpliedTags() const { return m_prefs.showImpliedTags; }
@@ -253,6 +261,9 @@ private:
         QString subPath;
         QString weightLabel;
         int weightRank = 0;
+        bool isUnweighted = false;
+        bool isMissingWeight = false;
+        bool isUnknownWeight = false;
         bool isGenre = false;
         bool isSpoiler = false;
         bool isExplicit = true;
@@ -308,6 +319,8 @@ private:
     QVariantList m_visibleTagGroups;
     QVariantMap m_weightTierCounts;
     int m_hiddenByWeightCount = 0;
+    int m_unweightedTagCount = 0;
+    int m_hiddenUnweightedCount = 0;
     int m_hiddenImpliedCount = 0;
     int m_totalImpliedCount = 0;
     int m_spoilerTagCount = 0;

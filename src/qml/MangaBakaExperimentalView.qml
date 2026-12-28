@@ -463,6 +463,18 @@ ScrollView {
                         text: qsTr("All")
                         onClicked: mangaModel.minimumTagWeight = "all"
                     }
+                    ThemedButton {
+                        objectName: "includeUnweightedButton"
+                        visible: mangaModel && mangaModel.unweightedTagCount > 0
+                        checkedHighlight: mangaModel && mangaModel.includeUnweightedTags
+                        text: {
+                            if (!mangaModel) return "";
+                            return mangaModel.includeUnweightedTags
+                                   ? qsTr("Unweighted (%1) ✓").arg(mangaModel.unweightedTagCount)
+                                   : qsTr("Unweighted (%1)").arg(mangaModel.unweightedTagCount);
+                        }
+                        onClicked: mangaModel.includeUnweightedTags = !mangaModel.includeUnweightedTags
+                    }
                 }
 
                 Flow {
@@ -845,7 +857,7 @@ ScrollView {
                     spacing: 6
                     ThemedButton {
                         objectName: "prefSaveProviderButton"
-                        text: qsTr("Save as MangaBaka Experimental default")
+                        text: qsTr("Save as MangaBaka default")
                         onClicked: mangaModel.saveAsProviderDefault()
                     }
                     ThemedButton {

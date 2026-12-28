@@ -34,6 +34,9 @@ add_library(klookup_core STATIC
     providerauthentication.cpp
     globalshortcuts.cpp
     autostartmanager.cpp
+    presentationpolicy.cpp
+    structuredpresentationmodel.cpp
+    providerpresentationwidget.cpp
     mangabakaexperimentalmodel.cpp
     mangabakaexperimentalwidget.cpp
 )
@@ -42,12 +45,23 @@ if(KLOOKUP_HAS_QML_MANGABAKA)
     qt_add_resources(klookup_core "klookup_mangabaka_qml" PREFIX "/klookup/qml"
         BASE qml
         OUTPUT_TARGETS klookup_mangabaka_qml_resource_targets
-        FILES qml/MangaBakaExperimentalView.qml
+        FILES
+            qml/MangaBakaExperimentalView.qml
+            qml/components/qmldir
+            qml/components/DetailScrollPage.qml
+            qml/components/ThemedButton.qml
+            qml/components/SectionCard.qml
+            qml/components/ArtworkFrame.qml
+            qml/components/BadgeFlow.qml
+            qml/components/RatingRow.qml
+            qml/components/KeyValueGrid.qml
+            qml/components/TagChipFlow.qml
+            qml/components/ExternalLinksCard.qml
     )
     foreach(resource_target IN LISTS klookup_mangabaka_qml_resource_targets)
         set_target_properties(${resource_target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
     endforeach()
-    target_compile_definitions(klookup_core PUBLIC KLOOKUP_HAS_QML_MANGABAKA=1)
+    target_compile_definitions(klookup_core PUBLIC KLOOKUP_HAS_QML_MANGABAKA=1 KLOOKUP_HAS_QML=1)
 endif()
 
 set_source_files_properties(../icons/scalable/apps/org.kde.klookup.svg PROPERTIES QT_RESOURCE_ALIAS org.kde.klookup.svg)

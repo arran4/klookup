@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "providerpackage.h"
+#include "presentationpolicy.h"
 
 #include <QCryptographicHash>
 #include <QCoreApplication>
@@ -318,6 +319,19 @@ ProviderPackage ProviderPackage::fromDirectory(const QString &dirPath, LocationT
 
     if (root.contains(QStringLiteral("defaultSettings"))) {
         pkg.m_manifest.defaultSettings = root.value(QStringLiteral("defaultSettings")).toObject();
+    }
+
+    if (root.contains(QStringLiteral("presentation"))) {
+        if (!root.value(QStringLiteral("presentation")).isString()) {
+            pkg.m_validationError = QStringLiteral("Manifest field presentation must be a string");
+            return pkg;
+        }
+        const QString presId = root.value(QStringLiteral("presentation")).toString().trimmed();
+        if (!presId.isEmpty() && !PresentationRegistry::isValidPresentationId(presId)) {
+            pkg.m_validationError = QStringLiteral("Invalid presentation identifier '%1' (host-compiled IDs only)").arg(presId);
+            return pkg;
+        }
+        pkg.m_manifest.presentation = presId;
     }
 
     pkg.m_manifest.authentication.executionSupported = false;

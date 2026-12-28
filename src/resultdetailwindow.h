@@ -9,12 +9,14 @@
 #include "resultmetadata.h"
 #include "searchprovider.h"
 #include <QMainWindow>
+#include <optional>
 
 class QLabel;
+class QPushButton;
 class QTextBrowser;
 class SourceLink;
 class QStackedWidget;
-class MangaBakaExperimentalWidget;
+class ProviderPresentationWidget;
 
 class ResultDetailWindow : public QMainWindow
 {
@@ -25,7 +27,9 @@ public:
                                 const QString &providerName = QString(),
                                 const ResultMetadata &metadata = ResultMetadata(),
                                 const ResultContent &content = ResultContent(),
-                                QWidget *parent = nullptr);
+                                QWidget *parent = nullptr,
+                                const QString &providerId = QString(),
+                                std::optional<bool> initialUseQml = std::nullopt);
     explicit ResultDetailWindow(const SearchResult &result,
                                 const QString &providerName,
                                 const ResultMetadata &metadata,
@@ -35,6 +39,7 @@ public:
 
     SearchResult result() const;
     QString providerName() const;
+    QString providerId() const { return m_providerId; }
     ResultMetadata metadata() const;
     ResultContent content() const;
 
@@ -46,14 +51,16 @@ protected:
 
 private:
     void setupUi(const QString &providerName, const ResultMetadata &metadata, const ResultContent &content);
+    void applyPresentation();
 
     SearchResult m_result;
     QString m_providerName;
+    QString m_providerId;
     ResultMetadata m_metadata;
     ResultContent m_content;
-    QStackedWidget *m_summaryStack = nullptr;
-    QTextBrowser *m_detailsView = nullptr;
-    MangaBakaExperimentalWidget *m_experimentalView = nullptr;
+    std::optional<bool> m_sessionUseQml;
+    ProviderPresentationWidget *m_presentationView = nullptr;
+    QPushButton *m_presentationSwitchButton = nullptr;
     SourceLink *m_sourceLink = nullptr;
 };
 

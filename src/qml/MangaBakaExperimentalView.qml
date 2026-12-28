@@ -4,125 +4,33 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "components"
 
-// Host-controlled QML detail surface for MangaBaka Experimental (#206).
+// Host-controlled QML detail surface for MangaBaka (#206, #230).
 // Executed exclusively from compiled application Qt resources (qrc:/),
 // consuming validated properties and safe invokables from MangaBakaExperimentalModel.
-ScrollView {
+DetailScrollPage {
     id: root
     objectName: "mangaBakaExperimentalRoot"
-    contentWidth: availableWidth
-    contentHeight: detailColumn.implicitHeight + 24
-    clip: true
-    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-    ScrollBar.vertical.policy: ScrollBar.AsNeeded
-    ScrollBar.vertical.interactive: true
+    themeModel: mangaModel
+    sectionSpacing: mangaModel && mangaModel.compactLayout ? 8 : 12
+    contentColumnItem.objectName: "mangaBakaDetailColumn"
 
-    background: Rectangle {
-        color: mangaModel ? mangaModel.colorWindow : "#ffffff"
-    }
+    // 1. Header: Canonical/Preferred Title, Original Title, Artwork & Visit Source
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 12
 
-    component ThemedButton : Button {
-        id: tb
-        property bool checkedHighlight: false
-        implicitHeight: Math.max(28, tbLabel.implicitHeight + 10)
-        implicitWidth: tbLabel.implicitWidth + 18
-        contentItem: Label {
-            id: tbLabel
-            text: tb.text
-            textFormat: Text.PlainText
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            color: tb.checkedHighlight
-                   ? (mangaModel ? mangaModel.colorHighlightedText : "#ffffff")
-                   : (mangaModel ? mangaModel.colorButtonText : "#111111")
-            opacity: tb.enabled ? 1.0 : 0.5
+        // Click-to-load remote cover artwork placeholder / frame (#146)
+        ArtworkFrame {
+            themeModel: mangaModel
+            blockedLabel: qsTr("Cover image blocked for privacy")
+            loadingLabel: qsTr("Loading cover…")
+            retryButtonText: qsTr("Retry artwork")
         }
-        background: Rectangle {
-            radius: 4
-            color: {
-                if (tb.checkedHighlight)
-                    return mangaModel ? mangaModel.colorHighlight : "#3584e4";
-                if (tb.down)
-                    return mangaModel ? mangaModel.colorMid : "#cccccc";
-                if (tb.hovered)
-                    return mangaModel ? mangaModel.colorAlternateBase : "#e8e8e8";
-                return mangaModel ? mangaModel.colorButton : "#e0e0e0";
-            }
-            border.color: (tb.activeFocus || tb.checkedHighlight)
-                          ? (mangaModel ? mangaModel.colorHighlight : "#3584e4")
-                          : (mangaModel ? mangaModel.colorMid : "#999999")
-            border.width: 1
-        }
-    }
 
-    ColumnLayout {
-        id: detailColumn
-        objectName: "mangaBakaDetailColumn"
-        width: Math.max(0, root.availableWidth - 24)
-        height: implicitHeight
-        x: 12
-        y: 12
-        spacing: mangaModel && mangaModel.compactLayout ? 8 : 12
-
-        // 1. Header: Canonical/Preferred Title, Original Title, Artwork & Visit Source
-        RowLayout {
+        ColumnLayout {
             Layout.fillWidth: true
-            spacing: 12
-
-            // Click-to-load remote cover artwork placeholder / frame (#146)
-            Rectangle {
-                id: artworkBox
-                Layout.preferredWidth: 112
-                Layout.preferredHeight: 158
-                Layout.alignment: Qt.AlignTop
-                radius: 6
-                color: mangaModel ? mangaModel.colorAlternateBase : "#f0f0f0"
-                border.color: mangaModel ? mangaModel.colorMid : "#bbbbbb"
-                border.width: 1
-                visible: !mangaModel || mangaModel.artworkState !== "none"
-
-                Image {
-                    anchors.fill: parent
-                    anchors.margins: 2
-                    fillMode: Image.PreserveAspectFit
-                    source: mangaModel ? mangaModel.artworkSource : ""
-                    visible: mangaModel && mangaModel.artworkState === "loaded" && mangaModel.artworkSource !== ""
-                    asynchronous: false
-                }
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 8
-                    spacing: 6
-                    visible: !mangaModel || mangaModel.artworkState !== "loaded"
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: {
-                            if (!mangaModel) return "";
-                            if (mangaModel.artworkState === "loading") return qsTr("Loading cover…");
-                            if (mangaModel.artworkState === "error") return mangaModel.artworkError;
-                            return qsTr("Cover image blocked for privacy");
-                        }
-                        color: mangaModel ? mangaModel.colorMutedText : "#666666"
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
-                        horizontalAlignment: Text.AlignHCenter
-                    }
-
-                    ThemedButton {
-                        objectName: "loadArtworkButton"
-                        Layout.alignment: Qt.AlignHCenter
-                        text: mangaModel && mangaModel.artworkState === "error" ? qsTr("Retry artwork") : qsTr("Load artwork")
-                        enabled: mangaModel && mangaModel.artworkState !== "loading" && mangaModel.coverUrl !== ""
-                        onClicked: mangaModel.loadArtwork()
-                    }
-                }
-            }
-
-            ColumnLayout {
-                Layout.fillWidth: true
                 spacing: 6
 
                 RowLayout {
@@ -154,6 +62,7 @@ ScrollView {
                     Item { Layout.fillWidth: true }
 
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "visitSourceButton"
                         text: qsTr("Visit source")
                         visible: mangaModel && mangaModel.canonicalUrl !== ""
@@ -161,6 +70,7 @@ ScrollView {
                     }
 
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "viewRawDataButton"
                         text: qsTr("View raw data")
                         visible: mangaModel && mangaModel.hasRawSources
@@ -239,6 +149,7 @@ ScrollView {
                     visible: mangaModel && (mangaModel.hasMoreTitles || mangaModel.artworkState === "loaded")
                     spacing: 8
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "moreTitlesButton"
                         visible: mangaModel && mangaModel.hasMoreTitles
                         text: mangaModel && mangaModel.expandAlternateTitles
@@ -247,6 +158,7 @@ ScrollView {
                         onClicked: mangaModel.expandAlternateTitles = !mangaModel.expandAlternateTitles
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "clearArtworkButton"
                         text: qsTr("Hide artwork")
                         visible: mangaModel && mangaModel.artworkState === "loaded"
@@ -434,36 +346,42 @@ ScrollView {
                     }
 
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "weightFilter_core"
                         checkedHighlight: mangaModel && mangaModel.minimumTagWeight === "core"
                         text: qsTr("Core")
                         onClicked: mangaModel.minimumTagWeight = "core"
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "weightFilter_defining"
                         checkedHighlight: mangaModel && mangaModel.minimumTagWeight === "defining"
                         text: qsTr("Defining+")
                         onClicked: mangaModel.minimumTagWeight = "defining"
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "weightFilter_recurrent"
                         checkedHighlight: mangaModel && mangaModel.minimumTagWeight === "recurrent"
                         text: qsTr("Recurrent+")
                         onClicked: mangaModel.minimumTagWeight = "recurrent"
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "weightFilter_incidental"
                         checkedHighlight: mangaModel && mangaModel.minimumTagWeight === "incidental"
                         text: qsTr("Incidental+")
                         onClicked: mangaModel.minimumTagWeight = "incidental"
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "weightFilter_all"
                         checkedHighlight: mangaModel && mangaModel.minimumTagWeight === "all"
                         text: qsTr("All")
                         onClicked: mangaModel.minimumTagWeight = "all"
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "includeUnweightedButton"
                         visible: mangaModel && mangaModel.unweightedTagCount > 0
                         checkedHighlight: mangaModel && mangaModel.includeUnweightedTags
@@ -500,24 +418,28 @@ ScrollView {
                         onTextChanged: if (mangaModel) mangaModel.tagFilterText = text
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "clearTagFilterButton"
                         visible: tagFilterInput.text !== ""
                         text: qsTr("Clear")
                         onClicked: tagFilterInput.text = ""
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "genresFilterButton"
                         checkedHighlight: mangaModel && mangaModel.tagFilterMode === "genres"
                         text: mangaModel && mangaModel.tagFilterMode === "genres" ? qsTr("Genres ✓") : qsTr("Genres")
                         onClicked: mangaModel.tagFilterMode = (mangaModel.tagFilterMode === "genres" ? "all" : "genres")
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "explicitFilterButton"
                         checkedHighlight: mangaModel && mangaModel.tagFilterMode === "explicit"
                         text: mangaModel && mangaModel.tagFilterMode === "explicit" ? qsTr("Explicit ✓") : qsTr("Explicit")
                         onClicked: mangaModel.tagFilterMode = (mangaModel.tagFilterMode === "explicit" ? "all" : "explicit")
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "toggleImpliedTagsButton"
                         visible: mangaModel && (mangaModel.totalImpliedCount > 0 || mangaModel.showImpliedTags)
                         checkedHighlight: mangaModel && mangaModel.showImpliedTags
@@ -531,6 +453,7 @@ ScrollView {
                         onClicked: mangaModel.showImpliedTags = !mangaModel.showImpliedTags
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "toggleSpoilersButton"
                         visible: mangaModel && mangaModel.spoilerTagCount > 0
                         checkedHighlight: mangaModel && mangaModel.revealSpoilers
@@ -694,6 +617,7 @@ ScrollView {
                               : qsTr("No tags match the current weight, implied, or text filters.")
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "showAllWeightsHintButton"
                         visible: mangaModel && mangaModel.hiddenMatchesBelowWeightCount > 0
                         text: qsTr("Show all weights")
@@ -732,6 +656,7 @@ ScrollView {
                                 wrapMode: Text.WordWrap
                             }
                             ThemedButton {
+                                themeModel: mangaModel
                                 objectName: "filterByCategoryButton"
                                 visible: mangaModel && mangaModel.selectedTagCategory !== "" &&
                                          (!mangaModel.selectedTagIsSpoiler || mangaModel.selectedTagIsRevealed)
@@ -739,12 +664,14 @@ ScrollView {
                                 onClicked: mangaModel.filterByCategory(mangaModel.selectedTagCategory)
                             }
                             ThemedButton {
+                                themeModel: mangaModel
                                 objectName: "remaskSpoilerButton"
                                 visible: mangaModel && mangaModel.selectedTagCanRemask
                                 text: qsTr("Mask spoiler")
                                 onClicked: mangaModel.toggleSpoilerTag(mangaModel.selectedTagIndex)
                             }
                             ThemedButton {
+                                themeModel: mangaModel
                                 objectName: "closeSelectedTagButton"
                                 text: qsTr("Close")
                                 onClicked: mangaModel.clearSelectedTag()
@@ -787,40 +714,10 @@ ScrollView {
         }
 
         // 4b. External Links Card
-        Rectangle {
+        ExternalLinksCard {
             objectName: "externalLinksCard"
-            Layout.fillWidth: true
-            visible: mangaModel && mangaModel.externalLinks.length > 0
-            color: mangaModel ? mangaModel.colorBase : "#ffffff"
-            border.color: mangaModel ? mangaModel.colorMid : "#cccccc"
-            border.width: 1
-            radius: 6
-            implicitHeight: linksCol.implicitHeight + 16
-
-            ColumnLayout {
-                id: linksCol
-                anchors.fill: parent
-                anchors.margins: 8
-                spacing: 6
-
-                Label {
-                    text: qsTr("External Links")
-                    font.bold: true
-                    color: mangaModel ? mangaModel.colorText : "#111111"
-                }
-
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 6
-                    Repeater {
-                        model: mangaModel ? mangaModel.externalLinks : []
-                        delegate: ThemedButton {
-                            text: modelData.language ? (modelData.label + " [" + modelData.language + "]") : modelData.label
-                            onClicked: mangaModel.openSafeLink(modelData.url)
-                        }
-                    }
-                }
-            }
+            themeModel: mangaModel
+            links: mangaModel ? mangaModel.externalLinks : []
         }
 
         // 5. Per-Result & Default Display Preferences Bar (#144)
@@ -856,21 +753,25 @@ ScrollView {
                     Layout.fillWidth: true
                     spacing: 6
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "prefSaveProviderButton"
                         text: qsTr("Save as MangaBaka default")
                         onClicked: mangaModel.saveAsProviderDefault()
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "prefSaveGlobalButton"
                         text: qsTr("Save as global default")
                         onClicked: mangaModel.saveAsGlobalDefault()
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "prefClearProviderDefaultButton"
                         text: qsTr("Clear provider default")
                         onClicked: mangaModel.clearProviderDefault()
                     }
                     ThemedButton {
+                        themeModel: mangaModel
                         objectName: "prefResetButton"
                         text: qsTr("Reset overrides")
                         onClicked: mangaModel.resetPerResultOverrides()
@@ -897,5 +798,4 @@ ScrollView {
             color: mangaModel ? mangaModel.colorMutedText : "#666666"
             wrapMode: Text.WordWrap
         }
-    }
 }

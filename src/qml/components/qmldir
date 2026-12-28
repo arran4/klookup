@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 KLookup contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+module KLookup.Components
+DetailScrollPage 1.0 DetailScrollPage.qml
+ThemedButton 1.0 ThemedButton.qml
+SectionCard 1.0 SectionCard.qml
+ArtworkFrame 1.0 ArtworkFrame.qml
+BadgeFlow 1.0 BadgeFlow.qml
+RatingRow 1.0 RatingRow.qml
+KeyValueGrid 1.0 KeyValueGrid.qml
+TagChipFlow 1.0 TagChipFlow.qml
+ExternalLinksCard 1.0 ExternalLinksCard.qml

@@ -22,6 +22,7 @@ class ResultDetailWindow;
 class QSplitter;
 class QStackedWidget;
 class MangaBakaExperimentalWidget;
+class ProviderPresentationWidget;
 
 class FlowLayout;
 
@@ -136,6 +137,9 @@ private:
     QStackedWidget *m_summaryStack = nullptr;
     QTextBrowser *m_detailsView;
     MangaBakaExperimentalWidget *m_mangaBakaExperimentalView = nullptr;
+    ProviderPresentationWidget *m_structuredPresentationView = nullptr;
+    QPushButton *m_presentationSwitchButton = nullptr;
+    QHash<QString, bool> m_sessionPresentationOverrides;
     QPushButton *m_rawDataButton = nullptr;
     SourceLink *m_sourceLink;
     QPushButton *m_detailsButton;

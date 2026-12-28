@@ -27,6 +27,7 @@ function mapDeals(data, stores) {
         if (deal.savings !== undefined && isFinite(Number(deal.savings))) extra.savings_percent = Number(deal.savings);
         if (Number.isInteger(deal.releaseDate) && deal.releaseDate > 0) extra.release_timestamp = deal.releaseDate;
         if (deal.metacriticScore !== undefined && /^[0-9]+$/.test(String(deal.metacriticScore))) extra.metacritic_score = Number(deal.metacriticScore);
+        if (typeof deal.thumb === "string" && /^https:\/\//.test(deal.thumb)) extra.cover_url = deal.thumb;
         rows.push({id: deal.dealID, title: deal.title, description: store + " — USD " + Number(deal.salePrice).toFixed(2) + " (regular USD " + Number(deal.normalPrice).toFixed(2) + ") · CheapShark",
             url: url, type: "game", additionalData: extra});
     });
@@ -67,7 +68,11 @@ function mapDetails(data, id, stores) {
     if (!rows.length) throw new Error("Incomplete CheapShark deal details");
     var row = rows[0];
     var values = [{text: row.description, kind: "text"}, {text: "Open CheapShark deal", kind: "link", url: row.url}];
-    if (data.cheapestPrice && money(data.cheapestPrice.price)) values.push({text: "Lowest recorded: USD " + Number(data.cheapestPrice.price).toFixed(2), kind: "text"});
+    if (data.cheapestPrice && money(data.cheapestPrice.price)) {
+        values.push({text: "Lowest recorded: USD " + Number(data.cheapestPrice.price).toFixed(2), kind: "text"});
+        row.additionalData.lowest_price_usd = Number(data.cheapestPrice.price);
+    }
+    if (typeof info.thumb === "string" && /^https:\/\//.test(info.thumb)) row.additionalData.cover_url = info.thumb;
     return {result: row, metadata: {attribution: ["CheapShark"], sections: [{label: "PC game pricing (USD)", values: values}]}};
 }
 function getDetails(id) {

@@ -54,6 +54,10 @@ if(KLOOKUP_HAS_QML_MANGABAKA)
             qml/ScreenMediaView.qml
             qml/TvMazeView.qml
             qml/BookDetailView.qml
+            qml/GitHubRepoView.qml
+            qml/SpotifyView.qml
+            qml/DealPricingView.qml
+            qml/SongSuggestionView.qml
             qml/components/qmldir
             qml/components/DetailScrollPage.qml
             qml/components/ThemedButton.qml

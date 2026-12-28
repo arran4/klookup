@@ -20,6 +20,12 @@
 #include <QCheckBox>
 #include <QLabel>
 #include <QDialogButtonBox>
+#include <QToolButton>
+#include <QWindow>
+#include <QPlatformSurfaceEvent>
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+#include <QQuickWidget>
+#endif
 #include "../src/mainwindow.h"
 #include "../src/searchtab.h"
 #include "../src/settingsdialog.h"
@@ -1125,6 +1131,98 @@ private slots:
         QVERIFY(!close->isEnabled());
         newSearch->trigger();
         QCOMPARE(tabs->currentIndex(), 0);
+    }
+
+    void testFirstSearchPreservesMainWindow_data()
+    {
+        QTest::addColumn<bool>("categoryFirst");
+        QTest::newRow("ordinary-enter") << false;
+        QTest::newRow("category-exclusive") << true;
+    }
+
+    void testFirstSearchPreservesMainWindow()
+    {
+        QFETCH(bool, categoryFirst);
+        const auto config = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
+        KConfigGroup openTabs(config, QStringLiteral("OpenTabs"));
+        openTabs.deleteGroup();
+        openTabs.writeEntry("Count", 0);
+        KConfigGroup group(config, QStringLiteral("General"));
+        const auto previousPolicy = ClipboardPolicy::read(group);
+        ClipboardPolicy::write(group, {});
+        config->sync();
+
+        TestableMainWindow window;
+        // No network requests are needed to exercise real dashboard dispatch.
+        for (SearchProvider *provider : window.providers())
+            provider->setEnabled(false);
+        auto *tabs = window.findChild<QTabWidget *>();
+        auto *dashboard = window.findChild<SearchDashboard *>();
+        QVERIFY(tabs && dashboard);
+        QCOMPARE(tabs->count(), 1);
+        dashboard->setAvailableScopes({{QStringLiteral("mangadex"), ProviderClassification::builtin(QStringLiteral("mangadex"))}});
+        auto *entry = dashboard->findChild<QLineEdit *>();
+        auto *exclusive = dashboard->findChild<QToolButton *>(QStringLiteral("scopeSearch_topic:manga"));
+        QVERIFY(entry && exclusive);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        auto *anchor = window.findChild<QQuickWidget *>(QStringLiteral("qmlWindowCompositionAnchor"));
+        QVERIFY(anchor);
+        QVERIFY(anchor->isHidden());
+        QVERIFY(anchor->source().isEmpty());
+        QCOMPARE(anchor->focusPolicy(), Qt::NoFocus);
+#endif
+        window.resize(1200, 900);
+        window.show();
+        QCoreApplication::processEvents();
+        QVERIFY(window.isVisible());
+        QVERIFY(window.windowHandle());
+        QPointer<QWindow> nativeWindow = window.windowHandle();
+        const auto nativeId = nativeWindow->winId();
+        const auto surfaceType = nativeWindow->surfaceType();
+        const auto geometry = window.geometry();
+        const auto state = window.windowState();
+        struct SurfaceMonitor : QObject {
+            int destructions = 0;
+            bool eventFilter(QObject *, QEvent *event) override
+            {
+                if (event->type() == QEvent::PlatformSurface &&
+                    static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
+                    ++destructions;
+                return false;
+            }
+        } monitor;
+        nativeWindow->installEventFilter(&monitor);
+        QSignalSpy dispatches(dashboard, &SearchDashboard::searchScopedRequested);
+
+        for (int i = 0; i < 2; ++i) {
+            const QString query = QStringLiteral("synthetic query %1").arg(i);
+            tabs->setCurrentIndex(0);
+            dashboard->prepareQuery(query);
+            const bool category = (i == 0) == categoryFirst;
+            if (category)
+                exclusive->click();
+            else
+                QTest::keyClick(entry, Qt::Key_Return);
+            QCoreApplication::processEvents();
+            QCOMPARE(dispatches.count(), i + 1);
+            QCOMPARE(tabs->count(), i + 2);
+            QCOMPARE(tabs->currentIndex(), i + 1);
+            QCOMPARE(tabs->tabText(i + 1), query);
+            const auto scope = dispatches.at(i).at(1).value<QueryScope>();
+            QCOMPARE(scope.restricted, category);
+            QVERIFY(window.searchWindows().isEmpty());
+            QVERIFY(window.isVisible());
+            QVERIFY(nativeWindow);
+            QCOMPARE(window.windowHandle(), nativeWindow.data());
+            QCOMPARE(nativeWindow->winId(), nativeId);
+            QCOMPARE(nativeWindow->surfaceType(), surfaceType);
+            QCOMPARE(monitor.destructions, 0);
+            QCOMPARE(window.geometry(), geometry);
+            QCOMPARE(window.windowState(), state);
+        }
+        window.hide();
+        ClipboardPolicy::write(group, previousPolicy);
+        config->sync();
     }
 
     void testDesktopEntryLaunchUsesExec()

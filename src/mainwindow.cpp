@@ -45,6 +45,9 @@ Q_LOGGING_CATEGORY(KLOOKUP_PLUGINS, "klookup.plugins", QtWarningMsg)
 #include <QGuiApplication>
 #include <KNotification>
 #include <QSettings>
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+#include <QQuickWidget>
+#endif
 #include <KSharedConfig>
 #include <KConfigGroup>
 
@@ -90,6 +93,19 @@ MainWindow::MainWindow(QWidget *parent)
     setWindowTitle(QStringLiteral("KLookup"));
     setAttribute(Qt::WA_DeleteOnClose, false);
     resize(800, 600);
+
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+    // The first SearchTab contains a QQuickWidget even before a result is
+    // selected. Qt may recreate an already shown native QWidget window when
+    // reparenting its first RHI-backed child (notably on Wayland). Establish
+    // the same composition requirements before the main window is shown.
+    // Keep this empty, hidden anchor for the lifetime of the window; it has
+    // no QML source, search model, visible geometry or focus participation.
+    auto *compositionAnchor = new QQuickWidget(this);
+    compositionAnchor->setObjectName(QStringLiteral("qmlWindowCompositionAnchor"));
+    compositionAnchor->setFocusPolicy(Qt::NoFocus);
+    compositionAnchor->hide();
+#endif
 
     setupActions();
     setupTrayIcon();

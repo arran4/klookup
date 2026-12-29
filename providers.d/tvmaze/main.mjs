@@ -26,16 +26,38 @@ function mapSearch(data) {
             if (!item || !item.show) continue;
             var show = item.show;
 
-            var desc = stripHtml(show.summary || "");
-            if (desc.length > 200) {
-                desc = desc.substring(0, 200) + "...";
-            }
+            var fullSummary = stripHtml(show.summary || "");
+            var desc = fullSummary.length > 200 ? fullSummary.substring(0, 200) + "..." : fullSummary;
 
             var additional = {
                 language: show.language || "",
                 premiered: show.premiered || "",
                 status: show.status || ""
             };
+            if (fullSummary) additional.full_summary = fullSummary;
+            if (show.ended) additional.ended = String(show.ended);
+            if (Number.isInteger(show.runtime) && show.runtime > 0) additional.runtime = show.runtime;
+            if (Array.isArray(show.genres) && show.genres.length > 0) {
+                additional.genres = show.genres.filter(function(g) { return typeof g === "string" && g.length; }).slice(0, 24);
+            }
+            if (show.network && typeof show.network.name === "string" && show.network.name) {
+                additional.network = show.network.name;
+            }
+            if (show.schedule && Array.isArray(show.schedule.days) && show.schedule.days.length) {
+                additional.schedule_days = show.schedule.days.filter(function(d) { return typeof d === "string" && d.length; });
+            }
+            if (show.schedule && typeof show.schedule.time === "string" && show.schedule.time) {
+                additional.schedule_time = show.schedule.time;
+            }
+            if (typeof show.officialSite === "string" && /^https?:\/\//.test(show.officialSite)) {
+                additional.official_site = show.officialSite;
+            }
+            if (show.image) {
+                var poster = show.image.medium || show.image.original || "";
+                if (typeof poster === "string" && /^https:\/\//.test(poster)) {
+                    additional.cover_url = poster;
+                }
+            }
             if (show.rating && show.rating.average !== null && show.rating.average !== undefined) {
                 additional.rating = Number(show.rating.average);
             }
@@ -92,12 +114,37 @@ function getDetails(resultId) {
             markdown = "![Poster](" + imgUrl + ")\n\n" + markdown;
         }
 
+        var detailAdditional = {
+            language: show.language || "",
+            premiered: show.premiered || "",
+            status: show.status || "",
+            full_summary: desc
+        };
+        if (show.ended) detailAdditional.ended = String(show.ended);
+        if (Number.isInteger(show.runtime) && show.runtime > 0) detailAdditional.runtime = show.runtime;
+        if (Array.isArray(show.genres) && show.genres.length > 0) {
+            detailAdditional.genres = show.genres.filter(function(g) { return typeof g === "string" && g.length; }).slice(0, 24);
+        }
+        if (show.network && show.network.name) detailAdditional.network = show.network.name;
+        if (show.schedule && Array.isArray(show.schedule.days) && show.schedule.days.length) {
+            detailAdditional.schedule_days = show.schedule.days;
+        }
+        if (show.schedule && show.schedule.time) detailAdditional.schedule_time = show.schedule.time;
+        if (typeof show.officialSite === "string" && /^https?:\/\//.test(show.officialSite)) {
+            detailAdditional.official_site = show.officialSite;
+        }
+        if (imgUrl && /^https:\/\//.test(imgUrl)) detailAdditional.cover_url = imgUrl;
+        if (show.rating && show.rating.average !== null && show.rating.average !== undefined) {
+            detailAdditional.rating = Number(show.rating.average);
+        }
+
         return {
             result: {
                 id: String(show.id),
                 title: show.name || "",
                 url: show.url || "",
-                type: "tvshow"
+                type: "tvshow",
+                additionalData: detailAdditional
             },
             metadata: {
                 attribution: ["TVMaze.com"],

@@ -11,6 +11,26 @@ function mapBooks(data, offset) {
         var authors = Array.isArray(book.author_name) ? book.author_name.filter(function(name) { return typeof name === "string" && name.length; }) : [];
         var extra = {authors: authors, attribution: "Open Library / Internet Archive"};
         if (Number.isInteger(book.first_publish_year) && book.first_publish_year > 0) extra.first_publish_year = book.first_publish_year;
+        if (Number.isInteger(book.edition_count) && book.edition_count > 0) extra.edition_count = book.edition_count;
+        if (Array.isArray(book.publisher)) {
+            var publishers = book.publisher.filter(function(p) { return typeof p === "string" && p.length; }).slice(0, 10);
+            if (publishers.length) extra.publishers = publishers;
+        }
+        if (Array.isArray(book.language)) {
+            var langs = book.language.filter(function(l) { return typeof l === "string" && l.length; }).slice(0, 12);
+            if (langs.length) extra.languages = langs;
+        }
+        if (Array.isArray(book.isbn)) {
+            var isbns = book.isbn.filter(function(i) { return typeof i === "string" && i.length; }).slice(0, 8);
+            if (isbns.length) extra.isbns = isbns;
+        }
+        if (Array.isArray(book.subject)) {
+            var subjects = book.subject.filter(function(s) { return typeof s === "string" && s.length; }).slice(0, 24);
+            if (subjects.length) extra.subjects = subjects;
+        }
+        if (Number.isInteger(book.cover_i) && book.cover_i > 0) {
+            extra.cover_url = "https://covers.openlibrary.org/b/id/" + book.cover_i + "-M.jpg";
+        }
         return {id: book.key, title: book.title, description: authors.length ? "Author(s): " + authors.join(", ") : "Book record",
             url: "https://openlibrary.org" + book.key, type: "book", additionalData: extra};
     });
@@ -21,7 +41,7 @@ function fetchPage(query, offset) {
     if (typeof query !== "string" || !query.trim()) return {results: [], nextToken: ""};
     var key = JSON.stringify([query, offset]);
     if (cache[key] && Date.now() - cache[key].at < 60000) return cache[key].page;
-    var url = "https://openlibrary.org/search.json?q=" + encodeURIComponent(query) + "&limit=10&offset=" + offset + "&fields=key,title,author_name,first_publish_year";
+    var url = "https://openlibrary.org/search.json?q=" + encodeURIComponent(query) + "&limit=10&offset=" + offset + "&fields=key,title,author_name,first_publish_year,edition_count,publisher,language,isbn,cover_i,subject";
     // The host shares spacing and Retry-After across engines, tabs and reloads.
     return host.fetch(url, {minimumIntervalMs: 1000, headers: {"User-Agent": "KLookup/0.1 (https://github.com/arran4/klookup)"}}).then(function(response) {
         if (response.status === 429) {

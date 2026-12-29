@@ -114,6 +114,33 @@ void ProviderOMDb::onReplyFinished(QNetworkReply *reply)
 
         QVariantMap additional;
         additional[QStringLiteral("year")] = obj.value(QStringLiteral("Year")).toString();
+        if (!res.id.isEmpty())
+            additional[QStringLiteral("imdb_id")] = res.id;
+        const QString poster = obj.value(QStringLiteral("Poster")).toString().trimmed();
+        if (!poster.isEmpty() && poster.compare(QLatin1String("N/A"), Qt::CaseInsensitive) != 0)
+            additional[QStringLiteral("cover_url")] = poster;
+        auto copyNonNa = [&obj, &additional](const QString &jsonKey, const QString &mapKey) {
+            const QString val = obj.value(jsonKey).toString().trimmed();
+            if (!val.isEmpty() && val.compare(QLatin1String("N/A"), Qt::CaseInsensitive) != 0)
+                additional[mapKey] = val;
+        };
+        copyNonNa(QStringLiteral("Rated"), QStringLiteral("rated"));
+        copyNonNa(QStringLiteral("Runtime"), QStringLiteral("runtime"));
+        copyNonNa(QStringLiteral("Genre"), QStringLiteral("genre"));
+        copyNonNa(QStringLiteral("Director"), QStringLiteral("director"));
+        copyNonNa(QStringLiteral("Actors"), QStringLiteral("actors"));
+        copyNonNa(QStringLiteral("Plot"), QStringLiteral("plot"));
+        copyNonNa(QStringLiteral("imdbRating"), QStringLiteral("imdb_rating"));
+        copyNonNa(QStringLiteral("Metascore"), QStringLiteral("metascore"));
+        additional[QStringLiteral("rawSources")] = QVariantList{
+            QVariantMap{
+                {QStringLiteral("id"), QStringLiteral("omdb_json")},
+                {QStringLiteral("label"), QStringLiteral("OMDb API JSON")},
+                {QStringLiteral("mimeType"), QStringLiteral("application/json")},
+                {QStringLiteral("provenance"), res.url},
+                {QStringLiteral("content"), QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Indented))}
+            }
+        };
         res.additionalData = additional;
 
         results.append(res);

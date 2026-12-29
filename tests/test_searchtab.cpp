@@ -4,6 +4,10 @@
 #include <KConfigGroup>
 #include <KSharedConfig>
 #include <QLabel>
+#include <QDialog>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QTabWidget>
 #include <QMouseEvent>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -281,9 +285,7 @@ private slots:
         QVERIFY(mainSplitter != nullptr);
         QCOMPARE(mainSplitter->orientation(), Qt::Horizontal);
 
-        auto *detailSplitter = tab.detailSplitter();
-        QVERIFY(detailSplitter != nullptr);
-        QCOMPARE(detailSplitter->orientation(), Qt::Vertical);
+        QVERIFY(tab.findChild<QSplitter *>(QStringLiteral("detailSplitter")) == nullptr);
 
         mainSplitter->setSizes({300, 500});
         QVERIFY(qAbs(mainSplitter->sizes()[0] - 300) <= 5);
@@ -360,12 +362,13 @@ private slots:
         const auto horizontal = group.readEntry(QStringLiteral("SearchTabSplitter"), QList<int>());
         QVERIFY(!horizontal.isEmpty());
         stale->resize(1100, 700);
-        // An old tab moving its vertical separator must not save its stale horizontal one.
-        stale->resetDetailSplitterSizes();
+        // Obsolete vertical-layout preferences are ignored and not overwritten.
+        group.writeEntry(QStringLiteral("SearchTabDetailSplitter"), QList<int>{200, 300});
+        group.sync();
+        stale->restoreLayout();
         QCOMPARE(group.readEntry(QStringLiteral("SearchTabSplitter"), QList<int>()), horizontal);
-        const auto vertical = group.readEntry(QStringLiteral("SearchTabDetailSplitter"), QList<int>());
         current.resetMainSplitterSizes();
-        QCOMPARE(group.readEntry(QStringLiteral("SearchTabDetailSplitter"), QList<int>()), vertical);
+        QCOMPARE(group.readEntry(QStringLiteral("SearchTabDetailSplitter"), QList<int>()), QList<int>({200, 300}));
         const auto latest = group.readEntry(QStringLiteral("SearchTabSplitter"), QList<int>());
         stale.reset();
         QCOMPARE(group.readEntry(QStringLiteral("SearchTabSplitter"), QList<int>()), latest);
@@ -428,7 +431,7 @@ private slots:
         QVERIFY(detailsView->toHtml().contains(QStringLiteral("First Result")));
     }
 
-    void testRichMangaBakaDetailMetadataAndDetailSplitter()
+    void testGenericDetailUsesWholePaneAndRetainsMetadata()
     {
         SearchTab tab(QStringLiteral("mangabaka query"));
         tab.resize(800, 600);
@@ -471,25 +474,29 @@ private slots:
         tree->setCurrentItem(item);
         emit tree->itemClicked(item, 0);
 
-        auto *metaView = tab.findChild<QTreeWidget *>(QStringLiteral("structuredMetadata"));
-        QVERIFY(metaView != nullptr);
-        QVERIFY(metaView->isVisible());
-        QVERIFY(metaView->topLevelItemCount() >= 3);
-
-        auto *detailSplitter = tab.detailSplitter();
-        QVERIFY(detailSplitter != nullptr);
-
-        detailSplitter->setSizes({220, 280});
-        emit detailSplitter->splitterMoved(220, 1);
-
-        detailSplitter->setSizes({500, 0});
-        QCOMPARE(detailSplitter->sizes().value(1), 0);
-
-        auto *handle = detailSplitter->handle(1);
-        QVERIFY(handle != nullptr);
-        QTest::mouseDClick(handle, Qt::LeftButton);
-
-        QVERIFY(detailSplitter->sizes().value(1) > 0);
+        QVERIFY(tab.findChild<QTreeWidget *>(QStringLiteral("structuredMetadata")) == nullptr);
+        QVERIFY(tab.findChild<QSplitter *>(QStringLiteral("detailSplitter")) == nullptr);
+        auto *summary = tab.findChild<QStackedWidget *>(QStringLiteral("detailSummaryStack"));
+        auto *details = tab.findChild<QTextBrowser *>(QStringLiteral("detailsView"));
+        QVERIFY(summary && details);
+        QCOMPARE(summary->currentWidget(), details);
+        QTRY_VERIFY(summary->height() > tab.height() / 2);
+        const auto html = details->toHtml();
+        QVERIFY(html.contains(QStringLiteral("Eiichiro Oda")));
+        QVERIFY(html.contains(QStringLiteral("Adventure")));
+        QVERIFY(html.contains(QStringLiteral("https://example.org/one-piece")));
+        QVERIFY(html.contains(QStringLiteral("Data from MangaBaka")));
+        auto *raw = tab.findChild<QPushButton *>(QStringLiteral("rawDataButton"));
+        QVERIFY(raw && raw->isVisible());
+        raw->click();
+        auto *dialog = tab.findChild<QDialog *>(QStringLiteral("rawDataDialog"));
+        QVERIFY(dialog && !dialog->isModal());
+        auto *rawTree = dialog->findChild<QTreeWidget *>(QStringLiteral("rawDataTree"));
+        QVERIFY(rawTree != nullptr);
+        auto *text = dialog->findChild<QPlainTextEdit *>(QStringLiteral("rawDataText"));
+        QVERIFY(text && text->toPlainText().contains(QStringLiteral("Genres")));
+        QVERIFY(text->toPlainText().contains(QStringLiteral("Data from MangaBaka")));
+        dialog->close();
     }
 };
 

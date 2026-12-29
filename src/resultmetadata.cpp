@@ -1,14 +1,21 @@
 #include "resultmetadata.h"
 #include "sourceurl.h"
-#include <QIcon>
-#include <QTreeWidget>
-#include <QTreeWidgetItem>
+#include <KLocalizedString>
 #include <QVariant>
 #include <functional>
 
 QUrl Metadata::safeWebUrl(const QString &text)
 {
     return validatedSourceUrl(text);
+}
+
+bool Metadata::isSensitiveField(const QString &key)
+{
+    const QString lower = key.toLower();
+    return lower.contains(QLatin1String("token")) || lower.contains(QLatin1String("secret")) ||
+           lower.contains(QLatin1String("password")) || lower.contains(QLatin1String("authorization")) ||
+           lower.contains(QLatin1String("api_key")) || lower.contains(QLatin1String("apikey")) ||
+           lower.contains(QLatin1String("cookie"));
 }
 
 MetadataNode Metadata::text(const QString &label, const QStringList &values)
@@ -65,57 +72,68 @@ MetadataNode Metadata::fromVariant(const QString &label, const QVariant &value, 
     return convertVariant(label, value, depth, remaining);
 }
 
-void Metadata::populateMetadataTree(QTreeWidget *treeWidget, const ResultMetadata &metadata)
+QString Metadata::renderMetadataHtml(const ResultMetadata &metadata)
 {
-    if (!treeWidget) return;
-    treeWidget->clear();
-
-    int remaining = 4000;
-    std::function<void(QTreeWidgetItem *, const MetadataNode &, int)> append =
-        [&](QTreeWidgetItem *parent, const MetadataNode &node, int depth) {
-            if (remaining-- <= 0 || depth > 16)
-                return;
-            if (node.values.isEmpty() && node.children.isEmpty())
-                return;
-            auto *item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(treeWidget);
-            item->setText(0, node.label);
-            QStringList plainValues;
-            int valueCount = 0;
-            for (const auto &value : node.values) {
-                if (++valueCount > 200 || remaining-- <= 0)
-                    break;
-                const auto url = Metadata::safeWebUrl(value.url.toString(QUrl::FullyEncoded));
-                if (value.kind == MetadataValue::Kind::Text || url.isEmpty()) {
-                    plainValues.append(value.text);
-                } else {
-                    auto *link = new QTreeWidgetItem(item);
-                    link->setText(0, value.kind == MetadataValue::Kind::Image ? QStringLiteral("Image reference") : QStringLiteral("Source link"));
-                    link->setText(1, value.text.isEmpty() ? url.toDisplayString() : value.text);
-                    link->setToolTip(1, url.toDisplayString());
-                    link->setData(1, Qt::UserRole, url.toString(QUrl::FullyEncoded));
-                    link->setForeground(1, treeWidget->palette().link());
-                    link->setIcon(0, QIcon::fromTheme(QStringLiteral("internet-web-browser")));
-                }
+    QString html;
+    constexpr int maxChars = 256 * 1024;
+    int remaining = 500;
+    bool omitted = false;
+    std::function<void(const MetadataNode &, int)> append = [&](const MetadataNode &node, int depth) {
+        if (remaining <= 0 || depth > 12 || html.size() >= maxChars) {
+            omitted = true;
+            return;
+        }
+        if (node.values.isEmpty() && node.children.isEmpty())
+            return;
+        --remaining;
+        html += QStringLiteral("<li><b>%1</b>").arg(node.label.left(1024).toHtmlEscaped());
+        if (isSensitiveField(node.label)) {
+            html += QStringLiteral(" [REDACTED]</li>");
+            return;
+        }
+        int count = 0;
+        for (const auto &value : node.values) {
+            if (++count > 200 || html.size() >= maxChars) {
+                omitted = true;
+                break;
             }
-            item->setText(1, plainValues.join(QStringLiteral("; ")));
-            item->setToolTip(1, QStringLiteral("<p>%1</p>").arg(plainValues.join(QLatin1Char('\n')).toHtmlEscaped()));
+            const auto url = safeWebUrl(value.url.toString(QUrl::FullyEncoded));
+            const QString label = boundedText(value.text.isEmpty() ? url.toDisplayString() : value.text).toHtmlEscaped();
+            if (value.kind != MetadataValue::Kind::Text && !url.isEmpty()) {
+                html += QStringLiteral(" <a href=\"%1\">%2</a>").arg(QString::fromUtf8(url.toEncoded()).toHtmlEscaped(), label);
+            } else {
+                html += QStringLiteral(" %1").arg(label);
+            }
+        }
+        if (!node.children.isEmpty()) {
+            html += QStringLiteral("<ul>");
             for (const auto &child : node.children) {
-                append(item, child, depth + 1);
+                append(child, depth + 1);
+                if (remaining <= 0 || html.size() >= maxChars)
+                    break;
             }
-            item->setExpanded(depth < 2);
-        };
-
-    for (const auto &sec : metadata.sections) {
-        append(nullptr, sec, 0);
+            html += QStringLiteral("</ul>");
+        }
+        html += QStringLiteral("</li>");
+    };
+    if (!metadata.sections.isEmpty()) {
+        html += QStringLiteral("<h3>%1</h3><ul>").arg(i18n("Details").toHtmlEscaped());
+        for (const auto &section : metadata.sections) {
+            append(section, 0);
+            if (remaining <= 0 || html.size() >= maxChars)
+                break;
+        }
+        if (omitted || remaining <= 0 || html.size() >= maxChars)
+            html += QStringLiteral("<li>%1</li>").arg(i18n("Additional metadata omitted at display limit.").toHtmlEscaped());
+        html += QStringLiteral("</ul>");
     }
-    if (remaining <= 0) {
-        auto *notice = new QTreeWidgetItem(treeWidget);
-        notice->setText(0, QStringLiteral("Additional metadata omitted at display limit"));
-    }
-    // Attribution stays visible even for an unusually large upstream record.
-    remaining = qMax(remaining, 201);
     if (!metadata.attribution.isEmpty()) {
-        append(nullptr, Metadata::text(QStringLiteral("Attribution"), metadata.attribution), 0);
+        // Attribution must remain visible even if the field budget was consumed.
+        html += QStringLiteral("<h3>%1</h3><ul>").arg(i18n("Attribution").toHtmlEscaped());
+        const auto values = metadata.attribution.mid(0, 20);
+        for (const auto &value : values)
+            html += QStringLiteral("<li>%1</li>").arg(value.left(2048).toHtmlEscaped());
+        html += QStringLiteral("</ul>");
     }
-    treeWidget->setVisible(treeWidget->topLevelItemCount() > 0);
+    return html;
 }

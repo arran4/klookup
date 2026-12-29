@@ -3,6 +3,7 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QtTest>
+#include <QTextBrowser>
 
 class ContinuationMock : public SearchProvider, public SearchProviderContinuation
 {
@@ -257,21 +258,21 @@ private slots:
         metadata.attribution = {QStringLiteral("Provider credit")};
         emit provider->detailsCompleted(provider->details.last().id,
                                         SearchDetails{ContinuationMock::result(QStringLiteral("1")), {}, metadata});
-        auto *view = tab.findChild<QTreeWidget *>(QStringLiteral("structuredMetadata"));
+        auto *view = tab.findChild<QTextBrowser *>(QStringLiteral("detailsView"));
         QVERIFY(view);
-        QCOMPARE(view->topLevelItemCount(), 3);
-        QCOMPARE(view->topLevelItem(0)->text(0), QStringLiteral("Activities"));
-        QVERIFY(view->topLevelItem(0)->child(0)->text(1).contains(QStringLiteral("<script>untrusted</script>")));
-        QVERIFY(!view->topLevelItem(0)->child(0)->toolTip(1).contains(QStringLiteral("<script>")));
-        QVERIFY(view->topLevelItem(0)->child(0)->toolTip(1).contains(QStringLiteral("&lt;script&gt;")));
-        QCOMPARE(view->topLevelItem(1)->childCount(), 1); // unsafe URL becomes text, never a link
-        QCOMPARE(view->topLevelItem(1)->child(0)->data(1, Qt::UserRole).toString(), QStringLiteral("https://example.org/source"));
-        QCOMPARE(view->topLevelItem(2)->text(1), QStringLiteral("Provider credit"));
+        QVERIFY(view->toPlainText().contains(QStringLiteral("Activities")));
+        QVERIFY(view->toPlainText().contains(QStringLiteral("<script>untrusted</script>")));
+        QVERIFY(view->toPlainText().contains(QStringLiteral("Provider credit")));
+        QVERIFY(!view->toHtml().contains(QStringLiteral("<script>")));
+        QVERIFY(view->toHtml().contains(QStringLiteral("href=\"https://example.org/source\"")));
+        QVERIFY(!view->toHtml().contains(QStringLiteral("href=\"javascript:")));
+        auto *raw = tab.findChild<QPushButton *>(QStringLiteral("rawDataButton"));
+        QVERIFY(raw && !raw->isHidden());
         tree->setCurrentItem(tree->topLevelItem(0));
-        QVERIFY(view->isHidden());
+        QVERIFY(raw->isHidden());
         tree->setCurrentItem(tree->topLevelItem(0)->child(0));
         QCOMPARE(provider->details.size(), 1); // cache reuse
-        QCOMPARE(view->topLevelItemCount(), 3);
+        QVERIFY(view->toPlainText().contains(QStringLiteral("Provider credit")));
     }
     void refreshIsResultSpecificAndRespectsRequests()
     {

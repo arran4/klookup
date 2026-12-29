@@ -698,11 +698,10 @@ private Q_SLOTS:
         QVERIFY(detailsView != nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(detailsView->toHtml().contains(QStringLiteral("Girls")), 2000);
 
-        auto trees = tab->findChildren<QTreeWidget *>();
-        QVERIFY(trees.size() >= 2);
-        auto *metadataTree = trees[1];
-        QTRY_VERIFY_WITH_TIMEOUT(metadataTree->topLevelItemCount() > 0 &&
-                                 metadataTree->topLevelItem(0)->text(0) == QLatin1String("Show Details"), 2000);
+        QVERIFY(tab->findChild<QTreeWidget *>(QStringLiteral("structuredMetadata")) == nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(detailsView->toPlainText().contains(QStringLiteral("Show Details")), 2000);
+        auto *raw = tab->findChild<QPushButton *>(QStringLiteral("rawDataButton"));
+        QVERIFY(raw && !raw->isHidden());
 
         // Request separate content
         auto *loadBtn = tab->findChild<QPushButton *>(QStringLiteral("loadDetails"));

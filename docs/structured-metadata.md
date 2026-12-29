@@ -14,14 +14,16 @@ the new selection. The current selection's first details are then requested.
 Content continuation remains explicit, separate from hit pagination. Failed
 details can be retried; Retry-After is scoped to the original provider.
 
-The detail tree supports keyboard navigation and expanding nested categories.
-Text is always plain; source links open only after HTTP(S), host and credential
-validation. Cover artwork is represented by an optional image link, opened only
-on explicit activation. There is no automatic third-party image download or active
-HTML rendering. Legacy `additionalData` maps and lists have a recursive escaped
-fallback. Untrusted nesting/collection bounds protect the UI (12 levels and 200
-children per legacy container; structured rendering stops at depth 16 / 4,000
-nodes). Synopses retain their complete supplied text.
+Generic details render semantic fields inline, with no persistent lower splitter;
+provider-specific presentation uses the full available detail viewport. Text
+is escaped; source links open only after HTTP(S), host and credential validation.
+Image references open only on explicit activation. Raw Data… opens a modeless
+inspector with an expandable, read-only tree for valid JSON and searchable Plain
+text for any available source. Source context is captured on opening; changing
+modes does not fetch or change the selected record. Untrusted nesting/collection
+bounds protect the UI (12 levels and 200 children per legacy container, inline
+rendering up to 500 nodes, raw tree up to 2,000 nodes/depth 16 and available raw
+text capped at 256 Ki characters). Synopses retain their supplied text.
 
 ## Upstream mapping
 

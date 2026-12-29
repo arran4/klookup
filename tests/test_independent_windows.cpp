@@ -6,6 +6,10 @@
 #include <QSignalSpy>
 #include <QPushButton>
 #include <QAction>
+#include <QDialog>
+#include <QPointer>
+#include <QPlainTextEdit>
+#include <QStackedWidget>
 #include <QScrollBar>
 #include <QTabWidget>
 #include <QLineEdit>
@@ -311,85 +315,50 @@ private slots:
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
 
-    void testStaleDetailWindowDoesNotOverwriteNewerLayout()
-    {
-        KConfigGroup group(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Layout"));
-        SearchResult result; result.title = QStringLiteral("Fixture");
-        ResultMetadata metadata;
-        MetadataNode section; section.label = QStringLiteral("Facts");
-        section.values.append({QStringLiteral("Fixture value"), QUrl(), MetadataValue::Kind::Text});
-        metadata.sections.append(section);
-        auto *old = new ResultDetailWindow(result, QStringLiteral("Fixture"), metadata);
-        auto *current = new ResultDetailWindow(result, QStringLiteral("Fixture"), metadata);
-        old->show(); current->show();
-        QTest::keyClick(old->splitter()->handle(1), Qt::Key_Down);
-        QTest::keyClick(current->splitter()->handle(1), Qt::Key_Up);
-        const auto latest = group.readEntry(QStringLiteral("DetailWindowSplitter"), QList<int>());
-        QVERIFY(!latest.isEmpty());
-        old->resize(900, 900);
-        old->close();
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        QCOMPARE(group.readEntry(QStringLiteral("DetailWindowSplitter"), QList<int>()), latest);
-        current->close();
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        QCOMPARE(group.readEntry(QStringLiteral("DetailWindowSplitter"), QList<int>()), latest);
-    }
-
-    void testResultDetailWindowSplitterAndPersistence()
+    void testResultDetailWindowUsesFullPane()
     {
         KConfigGroup layoutGroup(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Layout"));
-        layoutGroup.deleteGroup();
+        layoutGroup.writeEntry(QStringLiteral("DetailWindowSplitter"), QList<int>{222, 888});
         layoutGroup.sync();
 
         MainWindow mw;
-        SearchResult res;
-        res.id = QStringLiteral("detail-id");
-        res.title = QStringLiteral("Detail Window Title");
-        res.description = QStringLiteral("Detailed synopsis for test.");
-
-        ResultMetadata meta;
+        SearchResult result;
+        result.id = QStringLiteral("detail-id");
+        result.title = QStringLiteral("Detail Window Title");
+        result.description = QStringLiteral("Detailed synopsis for test.");
+        ResultMetadata metadata;
         MetadataNode node;
         node.label = QStringLiteral("Info");
-        node.values.append({QStringLiteral("Value"), QUrl(), MetadataValue::Kind::Text});
-        meta.sections.append(node);
+        node.values.append({QStringLiteral("Fixture value"), QUrl(), MetadataValue::Kind::Text});
+        metadata.sections.append(node);
 
-        ResultDetailWindow *win1 = mw.openResultDetailsInNewWindow(res, QStringLiteral("MockProvider"), meta, QStringLiteral("<b>Content</b>"));
-        QVERIFY(win1 != nullptr);
-        win1->resize(650, 500);
-        win1->show();
-
-        auto *splitter = win1->splitter();
-        QVERIFY(splitter != nullptr);
-        QCOMPARE(splitter->orientation(), Qt::Vertical);
-
-        splitter->setSizes({280, 220});
-        emit splitter->splitterMoved(splitter->sizes()[0], 1);
-        win1->close();
+        auto *window = mw.openResultDetailsInNewWindow(result, QStringLiteral("MockProvider"), metadata, QStringLiteral("<b>Content</b>"));
+        QVERIFY(window != nullptr);
+        window->resize(650, 500);
+        window->show();
+        QVERIFY(window->findChild<QSplitter *>(QStringLiteral("detailWindowSplitter")) == nullptr);
+        QVERIFY(window->findChild<QTreeWidget *>(QStringLiteral("structuredMetadata")) == nullptr);
+        auto *summary = window->findChild<QStackedWidget *>(QStringLiteral("detailWindowSummaryStack"));
+        auto *details = window->findChild<QTextBrowser *>(QStringLiteral("detailsView"));
+        QVERIFY(summary && details);
+        QCOMPARE(summary->currentWidget(), details);
+        QTRY_VERIFY(summary->height() > window->height() / 2);
+        QVERIFY(details->toPlainText().contains(QStringLiteral("Fixture value")));
+        auto *raw = window->findChild<QPushButton *>(QStringLiteral("detailRawDataButton"));
+        QVERIFY(raw && raw->isVisible());
+        raw->click();
+        auto *dialog = window->findChild<QDialog *>(QStringLiteral("rawDataDialog"));
+        QVERIFY(dialog && !dialog->isModal());
+        QVERIFY(dialog->windowTitle().contains(result.title));
+        window->resize(900, 700);
+        QTRY_VERIFY(summary->height() > window->height() / 2);
+        QPointer<QDialog> inspector(dialog);
+        dialog->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-
-        const auto saved = layoutGroup.readEntry(QStringLiteral("DetailWindowSplitter"), QList<int>());
-        QCOMPARE(saved.size(), 2);
-        QVERIFY(saved[0] > 0);
-        QVERIFY(saved[1] > 0);
-
-        ResultDetailWindow *win2 = mw.openResultDetailsInNewWindow(res, QStringLiteral("MockProvider"), meta, QStringLiteral("<b>Content</b>"));
-        QVERIFY(win2 != nullptr);
-        win2->resize(650, 500);
-        win2->show();
-
-        QCOMPARE(win2->splitter()->sizes(), saved);
-
-        auto *handle = win2->splitter()->handle(1);
-        QVERIFY(handle != nullptr);
-        QTest::mouseDClick(handle, Qt::LeftButton);
-
-        const auto resetSizes = win2->splitter()->sizes();
-        QCOMPARE(resetSizes.size(), 2);
-        QVERIFY(resetSizes[0] > 0);
-        QVERIFY(resetSizes[1] > 0);
-
-        win2->close();
+        QVERIFY(inspector.isNull());
+        window->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(layoutGroup.readEntry(QStringLiteral("DetailWindowSplitter"), QList<int>()), QList<int>({222, 888}));
     }
 };
 

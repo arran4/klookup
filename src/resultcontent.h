@@ -84,12 +84,14 @@ Rendered render(const ResultContent &content, const RenderOptions &options = Ren
 // Standardized unified HTML renderer for search results across SearchTab and ResultDetailWindow
 QString renderResultHtml(const SearchResult &result, const ResultContent &content, const QString &providerName = QString(), const RenderOptions &options = RenderOptions());
 
+// Check availability without preparing the raw data; extract only on demand.
+bool hasRawSources(const SearchResult &result, const ResultMetadata &metadata);
 // Extract bounded, secret-redacted raw source representations for contextual inspection
 QList<RawSourceDescriptor> extractRawSources(const SearchResult &result);
 QList<RawSourceDescriptor> extractRawSources(const SearchResult &result, const ResultMetadata &metadata);
 
-// Display a single raw source in a safe, read-only, searchable, copyable plain-text dialog
-void showRawSourceDialog(const RawSourceDescriptor &source, QWidget *parent = nullptr);
+// Display a captured source in a modeless, read-only Tree / Plain text inspector.
+void showRawSourceDialog(const RawSourceDescriptor &source, QWidget *parent = nullptr, const QString &resultTitle = {});
 
 } // namespace Content
 

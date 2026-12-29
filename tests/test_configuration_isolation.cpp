@@ -14,7 +14,7 @@ private slots:
         QVERIFY(sentinel.open(QIODevice::WriteOnly)); sentinel.write(original); sentinel.close();
         for (const auto &command : QList<QStringList>{
              {QStringLiteral(SEARCHTAB_TEST), QStringLiteral("testPersistenceAcrossTabs")},
-             {QStringLiteral(WINDOWS_TEST), QStringLiteral("testResultDetailWindowSplitterAndPersistence")}}) {
+             {QStringLiteral(WINDOWS_TEST), QStringLiteral("testResultDetailWindowUsesFullPane")}}) {
             QProcess process;
             auto env = QProcessEnvironment::systemEnvironment();
             env.insert(QStringLiteral("XDG_CONFIG_HOME"), home.path());

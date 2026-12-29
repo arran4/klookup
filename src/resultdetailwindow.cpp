@@ -5,26 +5,18 @@
 #include "languagepreferences.h"
 #include "mangabakaexperimentalmodel.h"
 #include "mangabakaexperimentalwidget.h"
-#include "splitterkeyboard.h"
 #include "appicon.h"
 #include "sourcelink.h"
 
-#include <KConfigGroup>
 #include <KLocalizedString>
-#include <KSharedConfig>
 #include <QDesktopServices>
 #include <QHBoxLayout>
-#include <QHeaderView>
-#include <QKeyEvent>
 #include <QLabel>
 #include <QMenu>
 #include <QPushButton>
 #include <QShortcut>
-#include <QSplitter>
-#include <QSplitterHandle>
 #include <QStackedWidget>
 #include <QTextBrowser>
-#include <QTreeWidget>
 #include <QVBoxLayout>
 
 ResultDetailWindow::ResultDetailWindow(const SearchResult &result,
@@ -95,10 +87,7 @@ void ResultDetailWindow::setupUi(const QString &providerName, const ResultMetada
     auto *central = new QWidget(this);
     auto *layout = new QVBoxLayout(central);
 
-    m_splitter = new QSplitter(Qt::Vertical, central);
-    m_splitter->setObjectName(QStringLiteral("detailWindowSplitter"));
-
-    m_summaryStack = new QStackedWidget(m_splitter);
+    m_summaryStack = new QStackedWidget(central);
     m_summaryStack->setObjectName(QStringLiteral("detailWindowSummaryStack"));
     m_summaryStack->setMinimumHeight(60);
 
@@ -130,42 +119,10 @@ void ResultDetailWindow::setupUi(const QString &providerName, const ResultMetada
         m_experimentalView->setResult(m_result, metadata, content, providerName);
         m_summaryStack->setCurrentWidget(m_experimentalView);
     } else {
-        m_detailsView->setHtml(Content::renderResultHtml(m_result, content, providerName));
+        m_detailsView->setHtml(Content::renderResultHtml(m_result, content, providerName) + Metadata::renderMetadataHtml(metadata));
         m_summaryStack->setCurrentWidget(m_detailsView);
     }
-    m_splitter->addWidget(m_summaryStack);
-
-    // Structured metadata tree
-    m_metadataView = new QTreeWidget(m_splitter);
-    m_metadataView->setObjectName(QStringLiteral("structuredMetadata"));
-    m_metadataView->setHeaderLabels({QStringLiteral("Field / Category"), QStringLiteral("Value")});
-    m_metadataView->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_metadataView->setWordWrap(true);
-    m_metadataView->setMinimumHeight(50);
-    connect(m_metadataView, &QTreeWidget::itemActivated, this, [](QTreeWidgetItem *item, int) {
-        const auto url = Metadata::safeWebUrl(item->data(1, Qt::UserRole).toString());
-        if (!url.isEmpty()) {
-            QDesktopServices::openUrl(url);
-        }
-    });
-    populateMetadata(metadata);
-    m_splitter->addWidget(m_metadataView);
-
-    m_splitter->setChildrenCollapsible(true);
-    m_splitter->setCollapsible(0, false);
-    m_splitter->setCollapsible(1, true);
-
-    layout->addWidget(m_splitter, 1);
-
-    if (auto *handle = m_splitter->handle(1)) {
-        handle->setObjectName(QStringLiteral("detailWindowSplitterHandle"));
-        handle->setFocusPolicy(Qt::StrongFocus);
-        handle->setAccessibleName(QStringLiteral("Detail window summary and metadata splitter"));
-        handle->setAccessibleDescription(QStringLiteral("Use up and down arrow keys to resize the summary and metadata panes. Double-click or press Enter to reset."));
-        handle->installEventFilter(this);
-    }
-
-    connect(m_splitter, &QSplitter::splitterMoved, this, &ResultDetailWindow::saveLayout);
+    layout->addWidget(m_summaryStack, 1);
 
     // Source link and bottom action buttons
     auto *bottomLayout = new QHBoxLayout;
@@ -181,7 +138,7 @@ void ResultDetailWindow::setupUi(const QString &providerName, const ResultMetada
         rawButton->setFlat(true);
         if (rawSources.size() == 1) {
             connect(rawButton, &QPushButton::clicked, this, [this, src = rawSources.first()] {
-                Content::showRawSourceDialog(src, this);
+                Content::showRawSourceDialog(src, this, m_result.title);
             });
         } else {
             auto *rawMenu = new QMenu(rawButton);
@@ -189,7 +146,7 @@ void ResultDetailWindow::setupUi(const QString &providerName, const ResultMetada
             for (const auto &src : rawSources) {
                 auto *act = rawMenu->addAction(src.label);
                 act->setObjectName(QStringLiteral("detailRawSource-") + src.id);
-                connect(act, &QAction::triggered, this, [this, src] { Content::showRawSourceDialog(src, this); });
+                connect(act, &QAction::triggered, this, [this, src] { Content::showRawSourceDialog(src, this, m_result.title); });
             }
             rawButton->setMenu(rawMenu);
         }
@@ -202,75 +159,4 @@ void ResultDetailWindow::setupUi(const QString &providerName, const ResultMetada
 
     layout->addLayout(bottomLayout);
     setCentralWidget(central);
-
-    restoreLayout();
-}
-
-void ResultDetailWindow::populateMetadata(const ResultMetadata &metadata)
-{
-    Metadata::populateMetadataTree(m_metadataView, metadata);
-}
-
-QSplitter *ResultDetailWindow::splitter() const
-{
-    return m_splitter;
-}
-
-void ResultDetailWindow::saveLayout()
-{
-    if (!m_splitter || (m_metadataView && !m_metadataView->isVisible()))
-        return;
-    const auto sizes = m_splitter->sizes();
-    if (sizes.size() == 2 && sizes[0] > 0) {
-        KConfigGroup group(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Layout"));
-        group.writeEntry(QStringLiteral("DetailWindowSplitter"), sizes);
-        group.sync();
-    }
-}
-
-void ResultDetailWindow::restoreLayout()
-{
-    if (!m_splitter)
-        return;
-    KConfigGroup group(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Layout"));
-    const QList<int> defaultSizes = {250, 200};
-    QList<int> sizes = group.readEntry(QStringLiteral("DetailWindowSplitter"), defaultSizes);
-    if (sizes.size() == 2 && sizes[0] > 0 && sizes[1] >= 0) {
-        m_splitter->setSizes(sizes);
-    } else {
-        m_splitter->setSizes(defaultSizes);
-    }
-}
-
-void ResultDetailWindow::resetSplitterSizes()
-{
-    if (!m_splitter)
-        return;
-    const int total = m_splitter->height();
-    if (total > 0) {
-        const int top = qMax(60, total / 2);
-        const int bottom = qMax(50, total - top);
-        m_splitter->setSizes({top, bottom});
-    } else {
-        m_splitter->setSizes({250, 200});
-    }
-    saveLayout();
-}
-
-bool ResultDetailWindow::eventFilter(QObject *watched, QEvent *event)
-{
-    if (m_splitter && watched == m_splitter->handle(1)) {
-        if (event->type() == QEvent::MouseButtonDblClick) {
-            resetSplitterSizes();
-            return true;
-        } else if (event->type() == QEvent::KeyPress) {
-            auto *keyEvent = static_cast<QKeyEvent *>(event);
-            if (resizeSplitterWithKey(m_splitter, keyEvent)) return true;
-            if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter || keyEvent->key() == Qt::Key_Space) {
-                resetSplitterSizes();
-                return true;
-            }
-        }
-    }
-    return QMainWindow::eventFilter(watched, event);
 }

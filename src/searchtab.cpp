@@ -61,7 +61,6 @@ SearchTab::SearchTab(const QString &query, QWidget *parent)
     , m_query(query)
     , m_resultsTree(nullptr)
     , m_detailsView(nullptr)
-    , m_metadataView(nullptr)
     , m_sourceLink(nullptr)
     , m_detailsButton(nullptr)
 {
@@ -214,10 +213,7 @@ SearchTab::SearchTab(const QString &query, QWidget *parent)
     auto *right = new QVBoxLayout(m_detailContainer);
     right->setContentsMargins(0, 0, 0, 0);
 
-    m_detailSplitter = new QSplitter(Qt::Vertical, m_detailContainer);
-    m_detailSplitter->setObjectName(QStringLiteral("detailSplitter"));
-
-    m_summaryStack = new QStackedWidget(m_detailSplitter);
+    m_summaryStack = new QStackedWidget(m_detailContainer);
     m_summaryStack->setObjectName(QStringLiteral("detailSummaryStack"));
     m_summaryStack->setMinimumHeight(60);
 
@@ -230,31 +226,36 @@ SearchTab::SearchTab(const QString &query, QWidget *parent)
     m_summaryStack->addWidget(m_mangaBakaExperimentalView);
     m_summaryStack->setCurrentWidget(m_detailsView);
 
-    m_metadataView = new QTreeWidget(m_detailSplitter);
-    m_metadataView->setObjectName(QStringLiteral("structuredMetadata"));
-    m_metadataView->setHeaderLabels({QStringLiteral("Field / category"), QStringLiteral("Value")});
-    m_metadataView->setWordWrap(true);
-    m_metadataView->setColumnWidth(0, 200);
-    m_metadataView->setMinimumHeight(50);
-    m_metadataView->hide();
-
-    m_detailSplitter->insertWidget(0, m_metadataView);
-    m_detailSplitter->insertWidget(0, m_summaryStack);
-
-    m_detailSplitter->setChildrenCollapsible(true);
-    m_detailSplitter->setCollapsible(0, false);
-    m_detailSplitter->setCollapsible(1, true);
-
-    connect(m_metadataView, &QTreeWidget::itemActivated, this, [](QTreeWidgetItem *item, int) {
-        const auto url = Metadata::safeWebUrl(item->data(1, Qt::UserRole).toString());
-        if (!url.isEmpty())
-            QDesktopServices::openUrl(url);
-    });
-
-    right->addWidget(m_detailSplitter, 1);
+    right->addWidget(m_summaryStack, 1);
 
     m_sourceLink = new SourceLink(m_detailContainer);
     right->addWidget(m_sourceLink);
+
+    m_rawDataButton = new QPushButton(i18n("Raw Data…"), m_detailContainer);
+    m_rawDataButton->setObjectName(QStringLiteral("rawDataButton"));
+    m_rawDataButton->hide();
+    connect(m_rawDataButton, &QPushButton::clicked, this, [this] {
+        if (!m_selected || !m_selected->data(0, Qt::UserRole).canConvert<SearchResult>())
+            return;
+        markUserInteracted(QStringLiteral("raw_data"));
+        const auto result = m_selected->data(0, Qt::UserRole).value<SearchResult>();
+        const auto metadata = m_selected->data(0, MetadataRole).value<ResultMetadata>();
+        const auto sources = Content::extractRawSources(result, metadata);
+        if (sources.size() == 1) {
+            Content::showRawSourceDialog(sources.first(), this, result.title);
+        } else if (sources.size() > 1) {
+            auto *menu = new QMenu(m_rawDataButton);
+            for (const auto &source : sources) {
+                auto *action = menu->addAction(source.label);
+                connect(action, &QAction::triggered, this, [this, source, title = result.title] {
+                    Content::showRawSourceDialog(source, this, title);
+                });
+            }
+            connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+            menu->popup(m_rawDataButton->mapToGlobal(QPoint(0, m_rawDataButton->height())));
+        }
+    });
+    right->addWidget(m_rawDataButton);
 
     m_detailsButton = new QPushButton(QStringLiteral("Load full details"), m_detailContainer);
     m_detailsButton->setObjectName(QStringLiteral("loadDetails"));
@@ -287,8 +288,6 @@ SearchTab::SearchTab(const QString &query, QWidget *parent)
 
     m_mainSplitter->setStretchFactor(0, 1);
     m_mainSplitter->setStretchFactor(1, 2);
-    m_detailSplitter->setStretchFactor(0, 1);
-    m_detailSplitter->setStretchFactor(1, 1);
 
     m_detailStack->setCurrentWidget(m_emptyStateWidget);
 
@@ -329,7 +328,6 @@ SearchTab::SearchTab(const QString &query, QWidget *parent)
         });
     }
     m_detailsView->viewport()->installEventFilter(this);
-    m_metadataView->viewport()->installEventFilter(this);
     m_detailsView->setOpenExternalLinks(false);
     m_detailsView->setOpenLinks(false);
     m_detailsView->document()->setResourceProvider([](const QUrl &) { return QVariant(QByteArray()); });
@@ -355,20 +353,8 @@ SearchTab::SearchTab(const QString &query, QWidget *parent)
         handle->setAccessibleDescription(QStringLiteral("Use left and right arrow keys to resize the results list and detail panes. Double-click or press Enter to reset."));
         handle->installEventFilter(this);
     }
-    if (auto *handle = m_detailSplitter->handle(1)) {
-        handle->setObjectName(QStringLiteral("detailSplitterHandle"));
-        handle->setFocusPolicy(Qt::StrongFocus);
-        handle->setAccessibleName(QStringLiteral("Detail summary and metadata splitter"));
-        handle->setAccessibleDescription(QStringLiteral("Use up and down arrow keys to resize the summary and metadata panes. Double-click or press Enter to reset."));
-        handle->installEventFilter(this);
-    }
-
     connect(m_mainSplitter, &QSplitter::splitterMoved, this, [this] {
         saveLayout(m_mainSplitter);
-    });
-    connect(m_detailSplitter, &QSplitter::splitterMoved, this, [this] {
-        m_savedDetailSizes = m_detailSplitter->sizes();
-        saveLayout(m_detailSplitter);
     });
 
     restoreLayout();
@@ -447,8 +433,7 @@ void SearchTab::resetForAutomaticQuery(const QString &query)
 
     m_resultsTree->clear();
     m_detailsView->clear();
-    m_metadataView->clear();
-    m_metadataView->hide();
+    m_rawDataButton->hide();
     if (m_sourceLink)
         m_sourceLink->setResult(SearchResult{});
     if (m_detailsButton)
@@ -1074,8 +1059,7 @@ void SearchTab::renderResult(QTreeWidgetItem *item)
             m_mangaBakaExperimentalView->clear();
         if (m_summaryStack)
             m_summaryStack->setCurrentWidget(m_detailsView);
-        m_metadataView->clear();
-        m_metadataView->hide();
+        m_rawDataButton->hide();
         m_sourceLink->setResult({});
         if (m_openDetailsWindowButton) {
             m_openDetailsWindowButton->hide();
@@ -1106,20 +1090,9 @@ void SearchTab::renderResult(QTreeWidgetItem *item)
     } else {
         if (m_summaryStack)
             m_summaryStack->setCurrentWidget(m_detailsView);
-        m_detailsView->setHtml(Content::renderResultHtml(res, content, providerName));
+        m_detailsView->setHtml(Content::renderResultHtml(res, content, providerName) + Metadata::renderMetadataHtml(metadata));
     }
-    renderMetadata(metadata);
-}
-
-void SearchTab::renderMetadata(const ResultMetadata &metadata)
-{
-    const bool wasVisible = m_metadataView->isVisible();
-    Metadata::populateMetadataTree(m_metadataView, metadata);
-    if (!wasVisible && m_metadataView->isVisible() && m_detailSplitter) {
-        if (m_savedDetailSizes.size() == 2 && m_savedDetailSizes[0] > 0) {
-            m_detailSplitter->setSizes(m_savedDetailSizes);
-        }
-    }
+    m_rawDataButton->setVisible(Content::hasRawSources(res, metadata));
 }
 
 QMenu *SearchTab::createResultMenu(QTreeWidgetItem *item)
@@ -1163,14 +1136,14 @@ QMenu *SearchTab::createResultMenu(QTreeWidgetItem *item)
     if (rawSources.size() == 1) {
         auto *rawAction = menu->addAction(i18n("Show Raw Data (%1)…", rawSources.first().label));
         rawAction->setObjectName(QStringLiteral("showRawData"));
-        connect(rawAction, &QAction::triggered, this, [this, src = rawSources.first()] { Content::showRawSourceDialog(src, this); });
+        connect(rawAction, &QAction::triggered, this, [this, src = rawSources.first(), title = result.title] { Content::showRawSourceDialog(src, this, title); });
     } else if (rawSources.size() > 1) {
         auto *rawMenu = menu->addMenu(i18n("Show Raw Data"));
         rawMenu->setObjectName(QStringLiteral("showRawDataMenu"));
         for (const auto &src : rawSources) {
             auto *act = rawMenu->addAction(src.label);
             act->setObjectName(QStringLiteral("rawSource-") + src.id);
-            connect(act, &QAction::triggered, this, [this, src] { Content::showRawSourceDialog(src, this); });
+            connect(act, &QAction::triggered, this, [this, src, title = result.title] { Content::showRawSourceDialog(src, this, title); });
         }
     }
     return menu;
@@ -1217,24 +1190,11 @@ bool SearchTab::eventFilter(QObject *watched, QEvent *event)
                 return true;
             }
         }
-    } else if (m_detailSplitter && watched == m_detailSplitter->handle(1)) {
-        if (event->type() == QEvent::MouseButtonDblClick) {
-            resetDetailSplitterSizes();
-            return true;
-        } else if (event->type() == QEvent::KeyPress) {
-            auto *keyEvent = static_cast<QKeyEvent *>(event);
-            if (resizeSplitterWithKey(m_detailSplitter, keyEvent)) return true;
-            if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter || keyEvent->key() == Qt::Key_Space) {
-                resetDetailSplitterSizes();
-                return true;
-            }
-        }
     }
 
     if (event->type() == QEvent::Wheel && !m_suppressInteractionTracking &&
         ((m_resultsTree && watched == m_resultsTree->viewport()) ||
          (m_detailsView && watched == m_detailsView->viewport()) ||
-         (m_metadataView && watched == m_metadataView->viewport()) ||
          (m_detailsView && m_detailsView->verticalScrollBar() && watched == m_detailsView->verticalScrollBar()))) {
         markUserInteracted(QStringLiteral("scroll"));
     }
@@ -1259,11 +1219,6 @@ QSplitter *SearchTab::mainSplitter() const
     return m_mainSplitter;
 }
 
-QSplitter *SearchTab::detailSplitter() const
-{
-    return m_detailSplitter;
-}
-
 QWidget *SearchTab::emptyStateWidget() const
 {
     return m_emptyStateWidget;
@@ -1278,9 +1233,6 @@ void SearchTab::saveLayout(QSplitter *changed)
             group.writeEntry(QStringLiteral("SearchTabSplitter"), sizes);
         }
     }
-    if (changed == m_detailSplitter && m_savedDetailSizes.size() == 2 && m_savedDetailSizes[0] > 0) {
-        group.writeEntry(QStringLiteral("SearchTabDetailSplitter"), m_savedDetailSizes);
-    }
     group.sync();
 }
 
@@ -1288,7 +1240,6 @@ void SearchTab::restoreLayout()
 {
     KConfigGroup group(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Layout"));
     const QList<int> defaultMainSizes = {260, 540};
-    const QList<int> defaultDetailSizes = {250, 200};
 
     if (m_mainSplitter) {
         QList<int> mainSizes = group.readEntry(QStringLiteral("SearchTabSplitter"), defaultMainSizes);
@@ -1299,16 +1250,7 @@ void SearchTab::restoreLayout()
         }
     }
 
-    QList<int> detailSizes = group.readEntry(QStringLiteral("SearchTabDetailSplitter"), defaultDetailSizes);
-    if (detailSizes.size() == 2 && detailSizes[0] > 0 && detailSizes[1] >= 0) {
-        m_savedDetailSizes = detailSizes;
-    } else {
-        m_savedDetailSizes = defaultDetailSizes;
-    }
 
-    if (m_detailSplitter) {
-        m_detailSplitter->setSizes(m_savedDetailSizes);
-    }
 }
 
 void SearchTab::resetMainSplitterSizes()
@@ -1324,22 +1266,6 @@ void SearchTab::resetMainSplitterSizes()
         m_mainSplitter->setSizes({260, 540});
     }
     saveLayout(m_mainSplitter);
-}
-
-void SearchTab::resetDetailSplitterSizes()
-{
-    if (!m_detailSplitter)
-        return;
-    const int total = m_detailSplitter->height();
-    if (total > 0) {
-        const int top = qMax(60, total / 2);
-        const int bottom = qMax(50, total - top);
-        m_savedDetailSizes = {top, bottom};
-    } else {
-        m_savedDetailSizes = {250, 200};
-    }
-    m_detailSplitter->setSizes(m_savedDetailSizes);
-    saveLayout(m_detailSplitter);
 }
 
 QWidget *SearchTab::createEmptyStateWidget(QWidget *parent)

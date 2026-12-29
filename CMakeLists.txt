@@ -19,7 +19,7 @@ include(KDECMakeSettings)
 include(KDECompilerSettings NO_POLICY_SCOPE)
 include(FeatureSummary)
 
-set(KLOOKUP_ENABLE_QML_MANGABAKA "AUTO" CACHE STRING "Enable host-controlled QML presentation for MangaBaka Experimental (AUTO, ON, OFF)")
+set(KLOOKUP_ENABLE_QML_MANGABAKA "AUTO" CACHE STRING "Enable host-controlled QML presentation for MangaBaka (AUTO, ON, OFF)")
 set_property(CACHE KLOOKUP_ENABLE_QML_MANGABAKA PROPERTY STRINGS AUTO ON OFF)
 
 find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS
@@ -44,7 +44,7 @@ elseif(_KLOOKUP_QML_MANGABAKA_MODE STREQUAL "AUTO")
 elseif(NOT _KLOOKUP_QML_MANGABAKA_MODE STREQUAL "OFF")
     message(FATAL_ERROR "Invalid KLOOKUP_ENABLE_QML_MANGABAKA='${KLOOKUP_ENABLE_QML_MANGABAKA}' (expected AUTO, ON, or OFF)")
 endif()
-add_feature_info(QMLMangaBaka KLOOKUP_HAS_QML_MANGABAKA "Host-controlled QML presentation for MangaBaka Experimental (-DKLOOKUP_ENABLE_QML_MANGABAKA=AUTO|ON|OFF)")
+add_feature_info(QMLMangaBaka KLOOKUP_HAS_QML_MANGABAKA "Host-controlled QML presentation for MangaBaka (-DKLOOKUP_ENABLE_QML_MANGABAKA=AUTO|ON|OFF)")
 
 find_package(KF6 REQUIRED COMPONENTS
     CoreAddons
@@ -91,7 +91,6 @@ set(KLOOKUP_PROVIDERS
     provider_myanimelist
     provider_mangadex
     provider_mangabaka
-    provider_mangabaka_experimental
     provider_spotify
     provider_localdocs
 )

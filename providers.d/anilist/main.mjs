@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 var cache = Object.create(null), retryAt = 0;
-var document = "query ($search: String) { Page(perPage: 10) { media(search: $search, type: ANIME) { id title { romaji english } description siteUrl status episodes averageScore } } }";
+var document = "query ($search: String) { Page(perPage: 10) { media(search: $search, type: ANIME) { id title { romaji english } description siteUrl status episodes averageScore format seasonYear genres coverImage { medium } } } }";
 function mapAnime(response) {
     if (!response || (response.errors !== undefined && !Array.isArray(response.errors)) || !response.data || !response.data.Page || !Array.isArray(response.data.Page.media)) throw new Error("AniList returned an invalid GraphQL response");
     var errors = response.errors || [];
@@ -12,12 +12,24 @@ function mapAnime(response) {
             typeof media.siteUrl === "string" && /^https:\/\/anilist\.co\/anime\/[0-9]+(?:[/?#].*)?$/.test(media.siteUrl);
     }).map(function(media) {
         var title = media.title.english || media.title.romaji;
-        var description = typeof media.description === "string" ? media.description.replace(/<[^>]*>/g, "") : "";
-        if (description.length > 200) description = description.substring(0, 200) + "...";
+        var fullDescription = typeof media.description === "string" ? media.description.replace(/<[^>]*>/g, "") : "";
+        var description = fullDescription.length > 200 ? fullDescription.substring(0, 200) + "..." : fullDescription;
         var extra = {attribution: "AniList.co"};
+        if (fullDescription) extra.full_description = fullDescription;
+        if (typeof media.title.romaji === "string" && media.title.romaji) extra.title_romaji = media.title.romaji;
+        if (typeof media.title.english === "string" && media.title.english) extra.title_english = media.title.english;
         if (typeof media.status === "string") extra.status = media.status;
+        if (typeof media.format === "string") extra.format = media.format;
+        if (Number.isInteger(media.seasonYear) && media.seasonYear > 0) extra.year = media.seasonYear;
         if (Number.isInteger(media.episodes) && media.episodes >= 0) extra.episodes = media.episodes;
         if (Number.isInteger(media.averageScore)) extra.score = media.averageScore;
+        if (Array.isArray(media.genres)) {
+            var genres = media.genres.filter(function(g) { return typeof g === "string" && g.length; }).slice(0, 32);
+            if (genres.length) extra.genres = genres;
+        }
+        if (media.coverImage && typeof media.coverImage.medium === "string" && /^https:\/\//.test(media.coverImage.medium)) {
+            extra.cover_url = media.coverImage.medium;
+        }
         if (errors.length) extra.api_warning = "Partial AniList response";
         return {id: String(media.id), title: title, description: description, url: media.siteUrl, type: "anime", additionalData: extra};
     });

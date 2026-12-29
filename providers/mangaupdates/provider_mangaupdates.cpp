@@ -97,16 +97,55 @@ void ProviderMangaUpdates::onReplyFinished(QNetworkReply *reply)
         SearchResult res;
         res.id = record.value(QStringLiteral("series_id")).toVariant().toString();
         res.title = record.value(QStringLiteral("title")).toString();
-        res.description = record.value(QStringLiteral("description")).toString();
-        if (res.description.length() > 200) {
-            res.description = res.description.left(200) + QStringLiteral("...");
-        }
+        const QString fullDesc = record.value(QStringLiteral("description")).toString();
+        res.description = fullDesc.length() > 200 ? fullDesc.left(200) + QStringLiteral("...") : fullDesc;
         res.url = QStringLiteral("https://www.mangaupdates.com/series.html?id=") + res.id;
         res.type = QStringLiteral("manga");
 
         QVariantMap additional;
         additional[QStringLiteral("year")] = record.value(QStringLiteral("year")).toString();
         additional[QStringLiteral("rating")] = record.value(QStringLiteral("bayesian_rating")).toDouble();
+        if (!fullDesc.isEmpty())
+            additional[QStringLiteral("full_description")] = fullDesc;
+        if (record.value(QStringLiteral("type")).isString())
+            additional[QStringLiteral("format")] = record.value(QStringLiteral("type")).toString();
+        if (record.value(QStringLiteral("latest_chapter")).isDouble())
+            additional[QStringLiteral("latest_chapter")] = record.value(QStringLiteral("latest_chapter")).toInt();
+        if (record.value(QStringLiteral("rating_votes")).isDouble())
+            additional[QStringLiteral("rating_votes")] = record.value(QStringLiteral("rating_votes")).toInt();
+        if (record.value(QStringLiteral("status")).isString())
+            additional[QStringLiteral("status")] = record.value(QStringLiteral("status")).toString();
+        const QJsonObject rankObj = record.value(QStringLiteral("rank")).toObject();
+        if (rankObj.value(QStringLiteral("position")).toObject().value(QStringLiteral("year")).isDouble())
+            additional[QStringLiteral("rank")] = rankObj.value(QStringLiteral("position")).toObject().value(QStringLiteral("year")).toInt();
+        QStringList genres;
+        for (const QJsonValue &gv : record.value(QStringLiteral("genres")).toArray()) {
+            const QString g = gv.isObject() ? gv.toObject().value(QStringLiteral("genre")).toString().trimmed() : gv.toString().trimmed();
+            if (!g.isEmpty() && !genres.contains(g) && genres.size() < 40)
+                genres.append(g);
+        }
+        if (!genres.isEmpty())
+            additional[QStringLiteral("genres")] = genres;
+        QStringList categories;
+        for (const QJsonValue &cv : record.value(QStringLiteral("categories")).toArray()) {
+            const QString c = cv.isObject() ? cv.toObject().value(QStringLiteral("category")).toString().trimmed() : cv.toString().trimmed();
+            if (!c.isEmpty() && !categories.contains(c) && categories.size() < 60)
+                categories.append(c);
+        }
+        if (!categories.isEmpty())
+            additional[QStringLiteral("categories")] = categories;
+        const QString thumb = record.value(QStringLiteral("image")).toObject().value(QStringLiteral("url")).toObject().value(QStringLiteral("thumb")).toString();
+        if (!thumb.isEmpty())
+            additional[QStringLiteral("cover_url")] = thumb;
+        additional[QStringLiteral("rawSources")] = QVariantList{
+            QVariantMap{
+                {QStringLiteral("id"), QStringLiteral("mangaupdates_json")},
+                {QStringLiteral("label"), QStringLiteral("MangaUpdates API JSON")},
+                {QStringLiteral("mimeType"), QStringLiteral("application/json")},
+                {QStringLiteral("provenance"), res.url},
+                {QStringLiteral("content"), QString::fromUtf8(QJsonDocument(record).toJson(QJsonDocument::Indented))}
+            }
+        };
         res.additionalData = additional;
 
         results.append(res);

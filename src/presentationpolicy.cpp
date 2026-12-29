@@ -3,6 +3,7 @@
 
 #include "presentationpolicy.h"
 #include "mangabakaexperimentalmodel.h"
+#include "providermappers.h"
 #include <KConfigGroup>
 #include <KLocalizedString>
 #include <KSharedConfig>
@@ -130,6 +131,7 @@ void PresentationRegistry::ensureBuiltinsRegistered()
         return MangaBakaExperimentalModel::isExperimentalResult(providerId, result);
     };
     registryStorage().append(std::move(mangabaka));
+    ProviderMappers::registerBuiltinExperimentalSpecs();
 }
 
 const QList<ProviderPresentationSpec> &PresentationRegistry::specs()

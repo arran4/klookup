@@ -559,6 +559,122 @@ private slots:
         QVERIFY(host.grab().toImage().pixelColor(2, 2).lightness() < 80);
 #endif
     }
+
+    void testBatch3SoftwareMusicGameViewsAndTextOnlyAudit()
+    {
+        PresentationPolicy::setExperimentalEnabled(true);
+        ProviderPresentationWidget host;
+        host.resize(640, 480);
+        host.show();
+
+        // GitHub
+        SearchResult gh;
+        gh.id = QStringLiteral("42");
+        gh.title = QStringLiteral("arran4/klookup");
+        gh.type = QStringLiteral("repository");
+        gh.url = QStringLiteral("https://github.com/arran4/klookup");
+        gh.description = QStringLiteral("KDE Plasma quick lookup tool.");
+        gh.additionalData = QVariantMap{
+            {QStringLiteral("stars"), 128},
+            {QStringLiteral("forks"), 14},
+            {QStringLiteral("openIssues"), 9},
+            {QStringLiteral("watchers"), 12},
+            {QStringLiteral("language"), QStringLiteral("C++")},
+            {QStringLiteral("license"), QStringLiteral("GPL-3.0-or-later")},
+            {QStringLiteral("status"), QStringLiteral("Archived, Fork")},
+            {QStringLiteral("updatedAt"), QStringLiteral("2026-12-01")},
+            {QStringLiteral("homepage"), QStringLiteral("https://klookup.example.org")},
+            {QStringLiteral("topics"), QStringList{QStringLiteral("kde"), QStringLiteral("qt6")}},
+        };
+        host.setResult(QStringLiteral("github"), gh, {}, {}, QStringLiteral("GitHub"), true);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+        QCOMPARE(host.structuredModel()->externalLinks().size(), 2);
+#endif
+
+        // Spotify
+        SearchResult sp;
+        sp.id = QStringLiteral("alb-1");
+        sp.title = QStringLiteral("Discovery");
+        sp.type = QStringLiteral("album");
+        sp.url = QStringLiteral("https://open.spotify.com/album/alb-1");
+        sp.additionalData = QVariantMap{
+            {QStringLiteral("artwork_url"), QStringLiteral("https://i.scdn.co/image/sample")},
+            {QStringLiteral("genres"), QStringLiteral("Electronic, French House")},
+        };
+        ResultMetadata spMeta;
+        spMeta.sections.append(MetadataNode{QStringLiteral("Overview"), {}, {
+            {QStringLiteral("Release date"), {{QStringLiteral("2001-03-12")}}, {}},
+        }});
+        spMeta.sections.append(MetadataNode{QStringLiteral("Tracks"), {}, {
+            {QStringLiteral("1. One More Time"), {{QStringLiteral("5:20")}}, {}},
+            {QStringLiteral("2. Aerodynamic"), {{QStringLiteral("3:27")}}, {}},
+        }});
+        host.setResult(QStringLiteral("spotify"), sp, spMeta, {}, QStringLiteral("Spotify"), true);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+        QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("hidden"));
+        QCOMPARE(host.structuredModel()->viewData().value(QStringLiteral("tracks")).toStringList().size(), 2);
+#endif
+
+        // CheapShark
+        SearchResult cs;
+        cs.id = QStringLiteral("deal123");
+        cs.title = QStringLiteral("Hollow Knight");
+        cs.type = QStringLiteral("game");
+        cs.url = QStringLiteral("https://www.cheapshark.com/redirect?dealID=deal123");
+        cs.additionalData = QVariantMap{
+            {QStringLiteral("store"), QStringLiteral("Steam")},
+            {QStringLiteral("sale_price_usd"), 7.49},
+            {QStringLiteral("regular_price_usd"), 14.99},
+            {QStringLiteral("savings_percent"), 50.0},
+            {QStringLiteral("lowest_price_usd"), 5.99},
+            {QStringLiteral("metacritic_score"), 87},
+            {QStringLiteral("release_timestamp"), 1487894400},
+            {QStringLiteral("cover_url"), QStringLiteral("https://cdn.example.org/hk.jpg")},
+        };
+        host.setResult(QStringLiteral("cheapshark"), cs, {}, {}, QStringLiteral("CheapShark"), true);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+        QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("hidden"));
+#endif
+
+        // Lyrics.ovh
+        SearchResult ly;
+        ly.id = QStringLiteral("3135556");
+        ly.title = QStringLiteral("Harder, Better, Faster, Stronger");
+        ly.type = QStringLiteral("song");
+        ly.url = QStringLiteral("https://www.deezer.com/track/3135556");
+        ly.additionalData = QVariantMap{
+            {QStringLiteral("artist"), QStringLiteral("Daft Punk")},
+            {QStringLiteral("album"), QStringLiteral("Discovery")},
+            {QStringLiteral("duration"), 224},
+            {QStringLiteral("explicit_lyrics"), false},
+            {QStringLiteral("cover_url"), QStringLiteral("https://e-cdns-images.dzcdn.net/images/cover/abc.jpg")},
+        };
+        host.setResult(QStringLiteral("lyrics_ovh"), ly, {}, {}, QStringLiteral("Lyrics.ovh"), true);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+        QVERIFY2(host.isUsingQml(), qPrintable(host.qmlErrors().join(QLatin1Char('\n'))));
+        QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("hidden"));
+        QCOMPARE(host.structuredModel()->subtitle(), QStringLiteral("Daft Punk"));
+        host.setPalette(makePalette(true));
+        QCoreApplication::processEvents();
+        QTest::qWait(25);
+        QVERIFY(host.grab().toImage().pixelColor(2, 2).lightness() < 80);
+#endif
+
+        // Text / document providers must remain on the sanitized generic renderer
+        for (const QString &genericId : {QStringLiteral("wikipedia"), QStringLiteral("duckduckgo"), QStringLiteral("localdocs")}) {
+            QVERIFY2(!PresentationRegistry::hasPresentationForProvider(genericId), qPrintable(genericId));
+            SearchResult textRes;
+            textRes.id = QStringLiteral("t1");
+            textRes.title = QStringLiteral("Text Result");
+            textRes.description = QStringLiteral("Plain <b>text</b> result.");
+            host.setResult(genericId, textRes, {}, {}, genericId, true);
+            QVERIFY(!host.isUsingQml());
+            QCOMPARE(host.activeKind(), ProviderPresentationWidget::ActiveKind::Generic);
+        }
+    }
 };
 
 int main(int argc, char **argv)

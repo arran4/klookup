@@ -5,7 +5,9 @@
 #include "presentationpolicy.h"
 #include "structuredpresentationmodel.h"
 #include <KLocalizedString>
+#include <QDateTime>
 #include <QMap>
+#include <QTimeZone>
 
 namespace
 {
@@ -507,6 +509,253 @@ QVariantMap mapOpenLibrary(const SearchResult &result, const ResultMetadata &, c
     view.insert(QStringLiteral("externalLinks"), links);
     return view;
 }
+
+QVariantMap mapGitHub(const SearchResult &result, const ResultMetadata &, const ResultContent &, const QString &)
+{
+    const auto &extra = result.additionalData;
+    QVariantMap view;
+    view.insert(QStringLiteral("title"), result.title);
+    view.insert(QStringLiteral("canonicalUrl"), result.url);
+    view.insert(QStringLiteral("description"), result.description);
+    view.insert(QStringLiteral("attribution"), i18n("Data provided by GitHub REST API."));
+
+    QStringList badges;
+    badges.append(i18n("Repository"));
+    const QString lang = extra.value(QStringLiteral("language")).toString();
+    if (!lang.isEmpty()) badges.append(lang);
+    const QString license = extra.value(QStringLiteral("license")).toString();
+    if (!license.isEmpty()) badges.append(license);
+    const QString status = extra.value(QStringLiteral("status")).toString();
+    if (!status.isEmpty()) {
+        for (const QString &flag : status.split(QLatin1Char(','), Qt::SkipEmptyParts))
+            badges.append(flag.trimmed());
+    }
+    view.insert(QStringLiteral("badges"), badges);
+
+    QVariantList metrics;
+    auto addCount = [&](const QString &label, const QString &key) {
+        if (extra.contains(key)) {
+            metrics.append(QVariantMap{
+                {QStringLiteral("label"), label},
+                {QStringLiteral("value"), QString::number(extra.value(key).toInt())},
+                {QStringLiteral("detail"), QString()},
+            });
+        }
+    };
+    addCount(i18n("Stars"), QStringLiteral("stars"));
+    addCount(i18n("Forks"), QStringLiteral("forks"));
+    addCount(i18n("Open Issues"), QStringLiteral("openIssues"));
+    addCount(i18n("Watchers"), QStringLiteral("watchers"));
+    view.insert(QStringLiteral("metrics"), metrics);
+
+    QVariantList facts;
+    const QString updated = extra.value(QStringLiteral("updatedAt")).toString();
+    if (!updated.isEmpty()) facts.append(QVariantMap{{QStringLiteral("label"), i18n("Updated")}, {QStringLiteral("value"), updated}});
+    const QString pushed = extra.value(QStringLiteral("pushedAt")).toString();
+    if (!pushed.isEmpty()) facts.append(QVariantMap{{QStringLiteral("label"), i18n("Last pushed")}, {QStringLiteral("value"), pushed}});
+    view.insert(QStringLiteral("facts"), facts);
+    view.insert(QStringLiteral("topics"), extra.value(QStringLiteral("topics")).toStringList());
+
+    QVariantList links;
+    if (!result.url.isEmpty())
+        links.append(QVariantMap{{QStringLiteral("label"), i18n("GitHub Repository")}, {QStringLiteral("url"), result.url}});
+    const QString homepage = extra.value(QStringLiteral("homepage")).toString();
+    if (!homepage.isEmpty())
+        links.append(QVariantMap{{QStringLiteral("label"), i18n("Homepage")}, {QStringLiteral("url"), homepage}});
+    view.insert(QStringLiteral("externalLinks"), links);
+    return view;
+}
+
+QVariantMap mapSpotify(const SearchResult &result, const ResultMetadata &metadata, const ResultContent &, const QString &)
+{
+    const auto &extra = result.additionalData;
+    QVariantMap view;
+    view.insert(QStringLiteral("title"), result.title);
+    view.insert(QStringLiteral("canonicalUrl"), result.url);
+    view.insert(QStringLiteral("artworkUrl"), extra.value(QStringLiteral("artwork_url")).toString());
+    view.insert(QStringLiteral("attribution"),
+                metadata.attribution.isEmpty() ? i18n("Data provided by Spotify Web API.")
+                                               : metadata.attribution.join(QStringLiteral(" · ")));
+
+    QStringList badges;
+    if (!result.type.isEmpty()) badges.append(result.type);
+    QVariantList facts;
+    QStringList genres;
+    const QString genresRaw = extra.value(QStringLiteral("genres")).toString();
+    if (!genresRaw.isEmpty()) {
+        for (const QString &g : genresRaw.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            const QString trimmed = g.trimmed();
+            if (!trimmed.isEmpty() && !genres.contains(trimmed))
+                genres.append(trimmed);
+        }
+    }
+    QStringList tracks;
+    QStringList subtitleParts;
+
+    for (const auto &sec : metadata.sections) {
+        if (sec.label == QLatin1String("Overview")) {
+            for (const auto &c : sec.children) {
+                QStringList vals;
+                for (const auto &v : c.values)
+                    if (!v.text.trimmed().isEmpty()) vals.append(v.text.trimmed());
+                if (!vals.isEmpty())
+                    facts.append(QVariantMap{{QStringLiteral("label"), c.label}, {QStringLiteral("value"), vals.join(QStringLiteral(", "))}});
+            }
+        } else if (sec.label == QLatin1String("Associations")) {
+            for (const auto &c : sec.children) {
+                if (c.label == QLatin1String("Genres")) {
+                    for (const auto &v : c.values) {
+                        const QString g = v.text.trimmed();
+                        if (!g.isEmpty() && !genres.contains(g))
+                            genres.append(g);
+                    }
+                } else if (c.label == QLatin1String("Album")) {
+                    if (!c.values.isEmpty())
+                        subtitleParts.append(c.values.first().text.trimmed());
+                } else if (!c.label.isEmpty() && !subtitleParts.contains(c.label)) {
+                    subtitleParts.append(c.label);
+                }
+            }
+        } else if (sec.label == QLatin1String("Tracks")) {
+            for (const auto &c : sec.children) {
+                QString line = c.label;
+                if (!c.values.isEmpty() && !c.values.first().text.trimmed().isEmpty())
+                    line += QStringLiteral(" — ") + c.values.first().text.trimmed();
+                if (!line.isEmpty())
+                    tracks.append(line);
+            }
+        }
+    }
+
+    view.insert(QStringLiteral("subtitle"), subtitleParts.join(QStringLiteral(" · ")));
+    view.insert(QStringLiteral("badges"), badges);
+    view.insert(QStringLiteral("facts"), facts);
+    view.insert(QStringLiteral("genres"), genres);
+    view.insert(QStringLiteral("tracks"), tracks);
+
+    QVariantList links = StructuredPresentationModel::metadataLinks(metadata);
+    QVariantList filtered;
+    const QString artUrl = extra.value(QStringLiteral("artwork_url")).toString();
+    for (const QVariant &lv : links) {
+        const QVariantMap lm = lv.toMap();
+        if (lm.value(QStringLiteral("url")).toString() != artUrl)
+            filtered.append(lm);
+    }
+    if (!result.url.isEmpty()) {
+        bool hasCanonical = false;
+        for (const QVariant &lv : filtered) {
+            if (lv.toMap().value(QStringLiteral("url")).toString() == result.url) {
+                hasCanonical = true;
+                break;
+            }
+        }
+        if (!hasCanonical)
+            filtered.prepend(QVariantMap{{QStringLiteral("label"), i18n("Open in Spotify")}, {QStringLiteral("url"), result.url}});
+    }
+    view.insert(QStringLiteral("externalLinks"), filtered);
+    return view;
+}
+
+QVariantMap mapCheapShark(const SearchResult &result, const ResultMetadata &, const ResultContent &, const QString &)
+{
+    const auto &extra = result.additionalData;
+    QVariantMap view;
+    view.insert(QStringLiteral("title"), result.title);
+    view.insert(QStringLiteral("canonicalUrl"), result.url);
+    view.insert(QStringLiteral("artworkUrl"), extra.value(QStringLiteral("cover_url")).toString());
+    view.insert(QStringLiteral("attribution"), i18n("PC game deal data provided by CheapShark (USD)."));
+
+    QStringList badges;
+    badges.append(i18n("PC Game Deal"));
+    const QString store = extra.value(QStringLiteral("store")).toString();
+    if (!store.isEmpty()) badges.append(store);
+    const int meta = extra.value(QStringLiteral("metacritic_score")).toInt();
+    if (meta > 0) badges.append(i18n("Metacritic %1", meta));
+    view.insert(QStringLiteral("badges"), badges);
+
+    QVariantList metrics;
+    if (extra.contains(QStringLiteral("sale_price_usd"))) {
+        metrics.append(QVariantMap{
+            {QStringLiteral("label"), i18n("Sale Price")},
+            {QStringLiteral("value"), QStringLiteral("USD %1").arg(QString::number(extra.value(QStringLiteral("sale_price_usd")).toDouble(), 'f', 2))},
+            {QStringLiteral("detail"), QString()},
+        });
+    }
+    if (extra.contains(QStringLiteral("regular_price_usd"))) {
+        metrics.append(QVariantMap{
+            {QStringLiteral("label"), i18n("Regular")},
+            {QStringLiteral("value"), QStringLiteral("USD %1").arg(QString::number(extra.value(QStringLiteral("regular_price_usd")).toDouble(), 'f', 2))},
+            {QStringLiteral("detail"), QString()},
+        });
+    }
+    const double savings = extra.value(QStringLiteral("savings_percent")).toDouble();
+    if (savings > 0.0) {
+        metrics.append(QVariantMap{
+            {QStringLiteral("label"), i18n("Savings")},
+            {QStringLiteral("value"), QStringLiteral("%1%").arg(formatDecimal(savings, 0))},
+            {QStringLiteral("detail"), QString()},
+        });
+    }
+    if (extra.contains(QStringLiteral("lowest_price_usd"))) {
+        metrics.append(QVariantMap{
+            {QStringLiteral("label"), i18n("Lowest Recorded")},
+            {QStringLiteral("value"), QStringLiteral("USD %1").arg(QString::number(extra.value(QStringLiteral("lowest_price_usd")).toDouble(), 'f', 2))},
+            {QStringLiteral("detail"), QString()},
+        });
+    }
+    view.insert(QStringLiteral("metrics"), metrics);
+
+    QVariantList facts;
+    const qint64 relTs = extra.value(QStringLiteral("release_timestamp")).toLongLong();
+    if (relTs > 0) {
+        const QString dateStr = QDateTime::fromSecsSinceEpoch(relTs, QTimeZone::UTC).date().toString(Qt::ISODate);
+        facts.append(QVariantMap{{QStringLiteral("label"), i18n("Release Date")}, {QStringLiteral("value"), dateStr}});
+    }
+    if (!store.isEmpty())
+        facts.append(QVariantMap{{QStringLiteral("label"), i18n("Store")}, {QStringLiteral("value"), store}});
+    view.insert(QStringLiteral("facts"), facts);
+
+    QVariantList links;
+    if (!result.url.isEmpty())
+        links.append(QVariantMap{{QStringLiteral("label"), i18n("Open CheapShark Deal")}, {QStringLiteral("url"), result.url}});
+    view.insert(QStringLiteral("externalLinks"), links);
+    return view;
+}
+
+QVariantMap mapLyricsOvh(const SearchResult &result, const ResultMetadata &, const ResultContent &, const QString &)
+{
+    const auto &extra = result.additionalData;
+    QVariantMap view;
+    view.insert(QStringLiteral("title"), result.title);
+    view.insert(QStringLiteral("canonicalUrl"), result.url);
+    view.insert(QStringLiteral("artworkUrl"), extra.value(QStringLiteral("cover_url")).toString());
+    view.insert(QStringLiteral("attribution"), i18n("Song suggestions provided by Lyrics.ovh / Deezer."));
+
+    const QString artist = extra.value(QStringLiteral("artist")).toString();
+    view.insert(QStringLiteral("subtitle"), artist);
+
+    QStringList badges;
+    badges.append(i18n("Song"));
+    if (extra.value(QStringLiteral("explicit_lyrics")).toBool())
+        badges.append(i18n("Explicit"));
+    const int dur = extra.value(QStringLiteral("duration")).toInt();
+    if (dur > 0) {
+        badges.append(QStringLiteral("%1:%2").arg(dur / 60).arg(dur % 60, 2, 10, QLatin1Char('0')));
+    }
+    view.insert(QStringLiteral("badges"), badges);
+
+    QVariantList facts;
+    if (!artist.isEmpty()) facts.append(QVariantMap{{QStringLiteral("label"), i18n("Artist")}, {QStringLiteral("value"), artist}});
+    const QString album = extra.value(QStringLiteral("album")).toString();
+    if (!album.isEmpty()) facts.append(QVariantMap{{QStringLiteral("label"), i18n("Album")}, {QStringLiteral("value"), album}});
+    view.insert(QStringLiteral("facts"), facts);
+
+    QVariantList links;
+    if (!result.url.isEmpty())
+        links.append(QVariantMap{{QStringLiteral("label"), i18n("Open on Deezer")}, {QStringLiteral("url"), result.url}});
+    view.insert(QStringLiteral("externalLinks"), links);
+    return view;
+}
 } // namespace
 
 void ProviderMappers::registerBuiltinExperimentalSpecs()
@@ -601,6 +850,50 @@ void ProviderMappers::registerBuiltinExperimentalSpecs()
         spec.tier = PresentationTier::Experimental;
         spec.resultTypes = {QStringLiteral("book")};
         spec.mapper = mapOpenLibrary;
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("github");
+        spec.providerId = QStringLiteral("github");
+        spec.displayName = i18n("GitHub (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/GitHubRepoView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("repository")};
+        spec.mapper = mapGitHub;
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("spotify");
+        spec.providerId = QStringLiteral("spotify");
+        spec.displayName = i18n("Spotify (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/SpotifyView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("track"), QStringLiteral("album"), QStringLiteral("artist"), QStringLiteral("playlist")};
+        spec.mapper = mapSpotify;
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("cheapshark");
+        spec.providerId = QStringLiteral("cheapshark");
+        spec.displayName = i18n("CheapShark (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/DealPricingView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("game")};
+        spec.mapper = mapCheapShark;
+        PresentationRegistry::registerSpec(std::move(spec));
+    }
+    {
+        ProviderPresentationSpec spec;
+        spec.id = QStringLiteral("lyrics_ovh");
+        spec.providerId = QStringLiteral("lyrics_ovh");
+        spec.displayName = i18n("Lyrics.ovh (Experimental QML)");
+        spec.qmlResource = QStringLiteral("qrc:/klookup/qml/SongSuggestionView.qml");
+        spec.tier = PresentationTier::Experimental;
+        spec.resultTypes = {QStringLiteral("song")};
+        spec.mapper = mapLyricsOvh;
         PresentationRegistry::registerSpec(std::move(spec));
     }
 }

@@ -16,9 +16,15 @@ function mapSuggestions(data) {
     }).map(function(track) {
         var artist = track.artist && typeof track.artist.name === "string" ? track.artist.name : "";
         var album = track.album && typeof track.album.title === "string" ? track.album.title : "";
+        var extra = {artist: artist, album: album, attribution: "Lyrics.ovh / Deezer"};
+        if (Number.isInteger(track.duration) && track.duration > 0) extra.duration = track.duration;
+        if (typeof track.explicit_lyrics === "boolean") extra.explicit_lyrics = track.explicit_lyrics;
+        if (track.album && typeof track.album.cover_medium === "string" && /^https:\/\//.test(track.album.cover_medium)) {
+            extra.cover_url = track.album.cover_medium;
+        }
         return {id: String(track.id), title: track.title, description: artist ? "Song by " + artist : "Song suggestion",
             url: track.link.replace(/^http:/, "https:"), type: "song",
-            additionalData: {artist: artist, album: album, attribution: "Lyrics.ovh / Deezer"}};
+            additionalData: extra};
     });
 }
 function search(query) {

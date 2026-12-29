@@ -105,6 +105,10 @@ private:
     QCheckBox *m_minimizeToTrayCheck;
     QCheckBox *m_clearTabsOnCloseCheck;
     QCheckBox *m_autostartCheck;
+    QCheckBox *m_enableExperimentalPresentations = nullptr;
+    QComboBox *m_providerPresentationMode = nullptr;
+    QComboBox *m_packagePresentationMode = nullptr;
+    QMap<QString, QString> m_presentationDrafts;
     std::unique_ptr<AutostartManager> m_autostartManager;
     QComboBox *m_captureMode;
     QComboBox *m_searchTrigger;

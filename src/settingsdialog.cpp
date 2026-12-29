@@ -1,4 +1,5 @@
 #include "providerdefaults.h"
+#include "presentationpolicy.h"
 #include "settingssplitter.h"
 #include <QScrollArea>
 #include <QGridLayout>
@@ -90,10 +91,40 @@ SettingsDialog::SettingsDialog(const QList<SearchProvider*> &providers, QWidget 
     classification->setTextFormat(Qt::PlainText);
     classification->setWordWrap(true);
     providerDetailsLayout->addWidget(classification);
-    connect(m_listWidget, &QListWidget::currentRowChanged, this, [this, classification](int row) {
+
+    m_providerPresentationMode = new QComboBox(providerDetails);
+    m_providerPresentationMode->setObjectName(QStringLiteral("providerPresentationMode"));
+    m_providerPresentationMode->addItem(i18n("Default"), QStringLiteral("default"));
+    m_providerPresentationMode->addItem(i18n("Custom QML"), QStringLiteral("qml"));
+    m_providerPresentationMode->addItem(i18n("Generic"), QStringLiteral("generic"));
+    auto *presentationForm = new QFormLayout;
+    presentationForm->addRow(i18n("Presentation:"), m_providerPresentationMode);
+    providerDetailsLayout->addLayout(presentationForm);
+
+    auto loadPresentationCombo = [this](QComboBox *combo, const QString &providerId) {
+        if (!combo)
+            return;
+        const bool supported = !providerId.isEmpty() && PresentationRegistry::hasPresentationForProvider(providerId);
+        combo->setEnabled(supported && PresentationPolicy::isQmlCompiledIn());
+        const QSignalBlocker blocker(combo);
+        const QString mode = m_presentationDrafts.contains(providerId)
+                                 ? m_presentationDrafts.value(providerId)
+                                 : PresentationPolicy::overrideToConfigString(PresentationPolicy::providerOverride(providerId));
+        const int idx = combo->findData(mode);
+        combo->setCurrentIndex(idx >= 0 ? idx : 0);
+    };
+    connect(m_providerPresentationMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        auto *item = m_listWidget->currentItem();
+        auto *provider = item ? item->data(Qt::UserRole).value<SearchProvider *>() : nullptr;
+        if (!provider || idx < 0)
+            return;
+        m_presentationDrafts.insert(provider->id(), m_providerPresentationMode->itemData(idx).toString());
+    });
+    connect(m_listWidget, &QListWidget::currentRowChanged, this, [this, classification, loadPresentationCombo](int row) {
         const auto *item = m_listWidget->item(row);
         auto *provider = item ? item->data(Qt::UserRole).value<SearchProvider *>() : nullptr;
         classification->setText(provider ? provider->classification().description() : QString());
+        loadPresentationCombo(m_providerPresentationMode, provider ? provider->id() : QString());
     });
     connect(m_listWidget, &QListWidget::currentRowChanged, options, [this, options](int row) {
         auto *item = m_listWidget->item(row);
@@ -195,6 +226,21 @@ SettingsDialog::SettingsDialog(const QList<SearchProvider*> &providers, QWidget 
     identity->setWordWrap(true);
     identity->setTextInteractionFlags(Qt::TextSelectableByMouse);
     packageDetailsLayout->addWidget(identity);
+
+    m_packagePresentationMode = new QComboBox(packageDetails);
+    m_packagePresentationMode->setObjectName(QStringLiteral("packagePresentationMode"));
+    m_packagePresentationMode->addItem(i18n("Default"), QStringLiteral("default"));
+    m_packagePresentationMode->addItem(i18n("Custom QML"), QStringLiteral("qml"));
+    m_packagePresentationMode->addItem(i18n("Generic"), QStringLiteral("generic"));
+    auto *pkgPresentationForm = new QFormLayout;
+    pkgPresentationForm->addRow(i18n("Presentation:"), m_packagePresentationMode);
+    packageDetailsLayout->addLayout(pkgPresentationForm);
+    connect(m_packagePresentationMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        const int row = m_packageList->currentRow();
+        if (row < 0 || row >= m_packages.size() || idx < 0)
+            return;
+        m_presentationDrafts.insert(m_packages[row].package.id(), m_packagePresentationMode->itemData(idx).toString());
+    });
     auto *approve = new QPushButton(QStringLiteral("Review and approve…"), packagePage);
     approve->setObjectName(QStringLiteral("approvePackage"));
     auto *revoke = new QPushButton(QStringLiteral("Revoke approval"), packagePage);
@@ -288,11 +334,12 @@ SettingsDialog::SettingsDialog(const QList<SearchProvider*> &providers, QWidget 
         m_directoriesChanged = true;
     });
 
-    auto updatePackage = [this, identity, approve, revoke](int row) {
+    auto updatePackage = [this, identity, approve, revoke, loadPresentationCombo](int row) {
         const bool selected = row >= 0 && row < m_packages.size();
         approve->setEnabled(selected && m_packages[row].package.isValid());
         revoke->setEnabled(selected);
-        if (!selected) { identity->clear(); return; }
+        if (!selected) { identity->clear(); loadPresentationCombo(m_packagePresentationMode, {}); return; }
+        loadPresentationCombo(m_packagePresentationMode, m_packages[row].package.id());
         const auto &record = m_packages[row];
         const auto &pkg = record.package;
         QString symlinkLine;
@@ -410,6 +457,11 @@ SettingsDialog::SettingsDialog(const QList<SearchProvider*> &providers, QWidget 
     generalLayout->addWidget(m_minimizeToTrayCheck);
     generalLayout->addWidget(m_clearTabsOnCloseCheck);
     generalLayout->addWidget(m_autostartCheck);
+    m_enableExperimentalPresentations = new QCheckBox(
+        i18n("Enable experimental QML presentations for structured providers"), this);
+    m_enableExperimentalPresentations->setObjectName(QStringLiteral("enableExperimentalPresentations"));
+    m_enableExperimentalPresentations->setEnabled(PresentationPolicy::isQmlCompiledIn());
+    generalLayout->addWidget(m_enableExperimentalPresentations);
     auto *clipboardForm = new QFormLayout;
     clipboardForm->addRow(QStringLiteral("Automatic capture source:"), m_inputSource);
     clipboardForm->addRow(QStringLiteral("Capture clipboard while:"), m_captureMode);
@@ -473,6 +525,8 @@ SettingsDialog::SettingsDialog(const QList<SearchProvider*> &providers, QWidget 
     m_minimizeToTrayCheck->setChecked(genGroup.readEntry(QStringLiteral("MinimizeToTray"), true));
     m_clearTabsOnCloseCheck->setChecked(genGroup.readEntry(QStringLiteral("ClearTabsOnClose"), false));
     m_autostartCheck->setChecked(m_autostartManager ? m_autostartManager->isAutostartEnabled() : false);
+    if (m_enableExperimentalPresentations)
+        m_enableExperimentalPresentations->setChecked(PresentationPolicy::experimentalEnabled());
     const auto policy = ClipboardPolicy::read(genGroup);
     m_captureMode->setCurrentIndex(int(policy.capture));
     m_searchTrigger->setCurrentIndex(int(policy.trigger));
@@ -669,6 +723,18 @@ void SettingsDialog::saveSettings()
     KConfigGroup genGroup(config, QStringLiteral("General"));
     genGroup.writeEntry(QStringLiteral("MinimizeToTray"), m_minimizeToTrayCheck->isChecked());
     genGroup.writeEntry(QStringLiteral("ClearTabsOnClose"), m_clearTabsOnCloseCheck->isChecked());
+    if (m_enableExperimentalPresentations)
+        genGroup.writeEntry(QStringLiteral("EnableExperimentalPresentations"), m_enableExperimentalPresentations->isChecked());
+    if (!m_presentationDrafts.isEmpty()) {
+        KConfigGroup presentationGroup(config, QStringLiteral("Presentation"));
+        for (auto it = m_presentationDrafts.cbegin(); it != m_presentationDrafts.cend(); ++it) {
+            const QString key = it.key() + QStringLiteral("_Mode");
+            if (it.value() == QLatin1String("default"))
+                presentationGroup.deleteEntry(key);
+            else
+                presentationGroup.writeEntry(key, it.value());
+        }
+    }
     genGroup.writeEntry(QStringLiteral("ShowRecentActivity"), m_showRecent->isChecked());
     genGroup.writeEntry(QStringLiteral("RecordClipboardActivity"), m_recordClipboardRecent->isChecked());
     genGroup.writeEntry(QStringLiteral("PersistClipboardActivity"),

@@ -2,20 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "resultdetailwindow.h"
-#include "languagepreferences.h"
-#include "mangabakaexperimentalmodel.h"
-#include "mangabakaexperimentalwidget.h"
 #include "appicon.h"
+#include "languagepreferences.h"
+#include "presentationpolicy.h"
+#include "providerpresentationwidget.h"
 #include "sourcelink.h"
 
 #include <KLocalizedString>
 #include <QDesktopServices>
 #include <QHBoxLayout>
-#include <QLabel>
 #include <QMenu>
 #include <QPushButton>
 #include <QShortcut>
-#include <QStackedWidget>
 #include <QTextBrowser>
 #include <QVBoxLayout>
 
@@ -23,12 +21,16 @@ ResultDetailWindow::ResultDetailWindow(const SearchResult &result,
                                        const QString &providerName,
                                        const ResultMetadata &metadata,
                                        const ResultContent &content,
-                                       QWidget *parent)
+                                       QWidget *parent,
+                                       const QString &providerId,
+                                       std::optional<bool> initialUseQml)
     : QMainWindow(parent)
     , m_result(result)
     , m_providerName(providerName)
+    , m_providerId(providerId)
     , m_metadata(metadata)
     , m_content(content)
+    , m_sessionUseQml(initialUseQml)
 {
     setAttribute(Qt::WA_DeleteOnClose, true);
     setAttribute(Qt::WA_QuitOnClose, false);
@@ -82,23 +84,31 @@ void ResultDetailWindow::closeEvent(QCloseEvent *event)
     QMainWindow::closeEvent(event);
 }
 
+void ResultDetailWindow::applyPresentation()
+{
+    const auto *spec = PresentationRegistry::findForResult(m_providerId, m_result);
+    const QString effectiveProviderId = m_providerId.isEmpty() && spec ? spec->providerId : m_providerId;
+    const bool useQml = spec && PresentationPolicy::effectiveUseQml(effectiveProviderId, spec->tier, m_sessionUseQml);
+    m_presentationView->setResult(effectiveProviderId, m_result, m_metadata, m_content, m_providerName, useQml);
+
+    const bool canSwitch = PresentationPolicy::isQmlCompiledIn() && spec != nullptr;
+    m_presentationSwitchButton->setVisible(canSwitch);
+    if (canSwitch) {
+        m_presentationSwitchButton->setText(useQml ? i18n("Generic view") : i18n("Rich QML view"));
+    }
+}
+
 void ResultDetailWindow::setupUi(const QString &providerName, const ResultMetadata &metadata, const ResultContent &content)
 {
+    Q_UNUSED(providerName);
+    Q_UNUSED(content);
     auto *central = new QWidget(this);
     auto *layout = new QVBoxLayout(central);
 
-    m_summaryStack = new QStackedWidget(central);
-    m_summaryStack->setObjectName(QStringLiteral("detailWindowSummaryStack"));
-    m_summaryStack->setMinimumHeight(60);
-
-    // Description / content view
-    m_detailsView = new QTextBrowser(m_summaryStack);
-    m_detailsView->setObjectName(QStringLiteral("detailsView"));
-    m_detailsView->setMinimumHeight(60);
-    m_detailsView->setOpenExternalLinks(false);
-    m_detailsView->setOpenLinks(false);
-    m_detailsView->document()->setResourceProvider([](const QUrl &) { return QVariant(QByteArray()); });
-    connect(m_detailsView, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
+    m_presentationView = new ProviderPresentationWidget(central);
+    m_presentationView->setObjectName(QStringLiteral("detailWindowSummaryStack"));
+    m_presentationView->fallbackBrowser()->setObjectName(QStringLiteral("detailsView"));
+    connect(m_presentationView, &ProviderPresentationWidget::linkActivated, this, [this](const QUrl &url) {
         if (url.scheme() == QLatin1String("klookup") && url.host() == QLatin1String("more-titles")) {
             const auto titles = Languages::fromData(m_result.additionalData.value(QStringLiteral("localizedTitles")));
             if (!titles.isEmpty())
@@ -110,19 +120,7 @@ void ResultDetailWindow::setupUi(const QString &providerName, const ResultMetada
             QDesktopServices::openUrl(safe);
         }
     });
-
-    m_summaryStack->addWidget(m_detailsView);
-    m_experimentalView = new MangaBakaExperimentalWidget(m_summaryStack);
-    m_summaryStack->addWidget(m_experimentalView);
-
-    if (MangaBakaExperimentalModel::isExperimentalResult({}, m_result)) {
-        m_experimentalView->setResult(m_result, metadata, content, providerName);
-        m_summaryStack->setCurrentWidget(m_experimentalView);
-    } else {
-        m_detailsView->setHtml(Content::renderResultHtml(m_result, content, providerName) + Metadata::renderMetadataHtml(metadata));
-        m_summaryStack->setCurrentWidget(m_detailsView);
-    }
-    layout->addWidget(m_summaryStack, 1);
+    layout->addWidget(m_presentationView, 1);
 
     // Source link and bottom action buttons
     auto *bottomLayout = new QHBoxLayout;
@@ -130,6 +128,21 @@ void ResultDetailWindow::setupUi(const QString &providerName, const ResultMetada
     m_sourceLink->setResult(m_result);
     bottomLayout->addWidget(m_sourceLink);
     bottomLayout->addStretch();
+
+    m_presentationSwitchButton = new QPushButton(central);
+    m_presentationSwitchButton->setObjectName(QStringLiteral("presentationSwitchButton"));
+    m_presentationSwitchButton->setFlat(true);
+    m_presentationSwitchButton->hide();
+    connect(m_presentationSwitchButton, &QPushButton::clicked, this, [this] {
+        const auto *spec = PresentationRegistry::findForResult(m_providerId, m_result);
+        if (!spec)
+            return;
+        const QString effectiveProviderId = m_providerId.isEmpty() ? spec->providerId : m_providerId;
+        const bool currentlyQml = PresentationPolicy::effectiveUseQml(effectiveProviderId, spec->tier, m_sessionUseQml);
+        m_sessionUseQml = !currentlyQml;
+        applyPresentation();
+    });
+    bottomLayout->addWidget(m_presentationSwitchButton);
 
     const auto rawSources = Content::extractRawSources(m_result, metadata);
     if (!rawSources.isEmpty()) {
@@ -159,4 +172,6 @@ void ResultDetailWindow::setupUi(const QString &providerName, const ResultMetada
 
     layout->addLayout(bottomLayout);
     setCentralWidget(central);
+
+    applyPresentation();
 }

@@ -1,6 +1,8 @@
 #include "searchtab.h"
 #include "mangabakaexperimentalmodel.h"
 #include "mangabakaexperimentalwidget.h"
+#include "presentationpolicy.h"
+#include "providerpresentationwidget.h"
 #include "flowlayout.h"
 #include "splitterkeyboard.h"
 #include "languagepreferences.h"
@@ -224,12 +226,43 @@ SearchTab::SearchTab(const QString &query, QWidget *parent)
 
     m_mangaBakaExperimentalView = new MangaBakaExperimentalWidget(m_summaryStack);
     m_summaryStack->addWidget(m_mangaBakaExperimentalView);
+
+    m_structuredPresentationView = new ProviderPresentationWidget(m_summaryStack);
+    m_structuredPresentationView->setObjectName(QStringLiteral("structuredPresentationHost"));
+    connect(m_structuredPresentationView, &ProviderPresentationWidget::linkActivated, this, [this](const QUrl &url) {
+        const auto safe = Metadata::safeWebUrl(url.toString(QUrl::FullyEncoded));
+        if (!safe.isEmpty())
+            QDesktopServices::openUrl(safe);
+    });
+    m_summaryStack->addWidget(m_structuredPresentationView);
     m_summaryStack->setCurrentWidget(m_detailsView);
 
     right->addWidget(m_summaryStack, 1);
 
     m_sourceLink = new SourceLink(m_detailContainer);
     right->addWidget(m_sourceLink);
+
+    m_presentationSwitchButton = new QPushButton(m_detailContainer);
+    m_presentationSwitchButton->setObjectName(QStringLiteral("presentationSwitchButton"));
+    m_presentationSwitchButton->hide();
+    connect(m_presentationSwitchButton, &QPushButton::clicked, this, [this] {
+        if (!m_selected || !m_selected->data(0, Qt::UserRole).canConvert<SearchResult>())
+            return;
+        markUserInteracted(QStringLiteral("presentation_switch"));
+        const auto result = m_selected->data(0, Qt::UserRole).value<SearchResult>();
+        const QString providerId = m_selected->data(0, ProviderRole).toString();
+        const auto *spec = PresentationRegistry::findForResult(providerId, result);
+        if (!spec)
+            return;
+        const QString key = providerId + QLatin1Char('\0') + result.id;
+        std::optional<bool> currentOverride;
+        if (m_sessionPresentationOverrides.contains(key))
+            currentOverride = m_sessionPresentationOverrides.value(key);
+        const bool currentlyQml = PresentationPolicy::effectiveUseQml(providerId, spec->tier, currentOverride);
+        m_sessionPresentationOverrides.insert(key, !currentlyQml);
+        renderResult(m_selected);
+    });
+    right->addWidget(m_presentationSwitchButton);
 
     m_rawDataButton = new QPushButton(i18n("Raw Data…"), m_detailContainer);
     m_rawDataButton->setObjectName(QStringLiteral("rawDataButton"));
@@ -1057,6 +1090,10 @@ void SearchTab::renderResult(QTreeWidgetItem *item)
         m_detailsView->clear();
         if (m_mangaBakaExperimentalView)
             m_mangaBakaExperimentalView->clear();
+        if (m_structuredPresentationView)
+            m_structuredPresentationView->clear();
+        if (m_presentationSwitchButton)
+            m_presentationSwitchButton->hide();
         if (m_summaryStack)
             m_summaryStack->setCurrentWidget(m_detailsView);
         m_rawDataButton->hide();
@@ -1084,13 +1121,38 @@ void SearchTab::renderResult(QTreeWidgetItem *item)
                                      : (item->parent() ? item->parent()->text(0) : providerId);
 
     const auto metadata = item->data(0, MetadataRole).value<ResultMetadata>();
-    if (m_mangaBakaExperimentalView && m_summaryStack && MangaBakaExperimentalModel::isExperimentalResult(providerId, res)) {
+    const auto *spec = PresentationRegistry::findForResult(providerId, res);
+    const QString overrideKey = providerId + QLatin1Char('\0') + res.id;
+    std::optional<bool> sessionOverride;
+    if (m_sessionPresentationOverrides.contains(overrideKey))
+        sessionOverride = m_sessionPresentationOverrides.value(overrideKey);
+    const bool useQml = spec && PresentationPolicy::effectiveUseQml(providerId, spec->tier, sessionOverride);
+
+    if (spec && spec->usesDedicatedMangaBakaHost && useQml && m_mangaBakaExperimentalView && m_summaryStack) {
         m_mangaBakaExperimentalView->setResult(res, metadata, content, providerName);
         m_summaryStack->setCurrentWidget(m_mangaBakaExperimentalView);
+    } else if (spec && spec->usesDedicatedMangaBakaHost && !PresentationPolicy::isQmlCompiledIn() &&
+               m_mangaBakaExperimentalView && m_summaryStack) {
+        m_mangaBakaExperimentalView->setResult(res, metadata, content, providerName);
+        m_summaryStack->setCurrentWidget(m_mangaBakaExperimentalView);
+    } else if (spec && !spec->usesDedicatedMangaBakaHost && useQml && m_structuredPresentationView && m_summaryStack) {
+        m_structuredPresentationView->setResult(providerId, res, metadata, content, providerName, true);
+        if (m_structuredPresentationView->isUsingQml()) {
+            m_summaryStack->setCurrentWidget(m_structuredPresentationView);
+        } else {
+            m_summaryStack->setCurrentWidget(m_detailsView);
+            m_detailsView->setHtml(Content::renderResultHtml(res, content, providerName) + Metadata::renderMetadataHtml(metadata));
+        }
     } else {
         if (m_summaryStack)
             m_summaryStack->setCurrentWidget(m_detailsView);
         m_detailsView->setHtml(Content::renderResultHtml(res, content, providerName) + Metadata::renderMetadataHtml(metadata));
+    }
+    if (m_presentationSwitchButton) {
+        const bool canSwitch = PresentationPolicy::isQmlCompiledIn() && spec != nullptr;
+        m_presentationSwitchButton->setVisible(canSwitch);
+        if (canSwitch)
+            m_presentationSwitchButton->setText(useQml ? i18n("Generic view") : i18n("Rich QML view"));
     }
     m_rawDataButton->setVisible(Content::hasRawSources(res, metadata));
 }
@@ -1159,7 +1221,12 @@ ResultDetailWindow *SearchTab::openResultDetailsInNewWindow(QTreeWidgetItem *ite
     const auto metadata = item->data(0, MetadataRole).value<ResultMetadata>();
     const auto content = item->data(0, ContentRole).value<ResultContent>();
 
-    auto *detailWin = new ResultDetailWindow(result, providerName, metadata, content);
+    const QString providerId = item->data(0, ProviderRole).toString();
+    const QString overrideKey = providerId + QLatin1Char('\0') + result.id;
+    std::optional<bool> initialUseQml;
+    if (m_sessionPresentationOverrides.contains(overrideKey))
+        initialUseQml = m_sessionPresentationOverrides.value(overrideKey);
+    auto *detailWin = new ResultDetailWindow(result, providerName, metadata, content, nullptr, providerId, initialUseQml);
     detailWin->show();
     detailWin->raise();
     detailWin->activateWindow();

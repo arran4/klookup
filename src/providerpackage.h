@@ -36,6 +36,8 @@ struct PackageManifest {
     QJsonObject defaultSettings;
     ProviderClassification classification;
     AuthenticationDescriptorV2 authentication;
+    // Optional validated host-compiled presentation identifier (never a file path or URL).
+    QString presentation;
 };
 
 struct ConfiguredProviderDirectory {

@@ -27,6 +27,7 @@
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QToolButton>
+#include <QToolBar>
 #include <QtTest>
 #include <memory>
 
@@ -48,6 +49,7 @@ private slots:
     void cleanup()
     {
         KSharedConfig::openConfig(QStringLiteral("klookuprc"))->deleteGroup(QStringLiteral("General"));
+        KSharedConfig::openConfig(QStringLiteral("klookuprc"))->deleteGroup(QStringLiteral("Interface"));
         KSharedConfig::openConfig(QStringLiteral("klookuprc"))->sync();
         QGuiApplication::clipboard()->clear(QClipboard::Clipboard);
         if (QGuiApplication::clipboard()->supportsSelection())
@@ -186,6 +188,46 @@ private slots:
         QCOMPARE(tabs->count(), initial + 1);
         QVERIFY(window.reusableAutoTab());
         QCOMPARE(window.reusableAutoTab()->query(), QStringLiteral("resumed query"));
+    }
+
+    void lookupToolbarIsOptionalAndSharesMenuActions()
+    {
+        KConfigGroup group(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Interface"));
+        {
+            MainWindow window;
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+            auto *toolbar = window.findChild<QToolBar *>(QStringLiteral("lookupToolbar"));
+            auto *visibility = window.actionCollection()->action(QStringLiteral("show_lookup_toolbar"));
+            QVERIFY(toolbar && visibility);
+            QVERIFY(!toolbar->isVisible());
+            QVERIFY(!visibility->isChecked());
+            for (const QString &id : {QStringLiteral("search_clipboard"), QStringLiteral("pause_auto_lookup"),
+                                     QStringLiteral("temporary_auto_lookup")}) {
+                QVERIFY(toolbar->actions().contains(window.actionCollection()->action(id)));
+            }
+            visibility->trigger();
+            QVERIFY(toolbar->isVisible());
+            QVERIFY(visibility->isChecked());
+            QVERIFY(group.readEntry("ShowLookupToolbar", false));
+            window.hide();
+            QVERIFY(group.readEntry("ShowLookupToolbar", false));
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+            QVERIFY(toolbar->isVisible());
+        }
+        {
+            MainWindow restored;
+            restored.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&restored));
+            auto *toolbar = restored.findChild<QToolBar *>(QStringLiteral("lookupToolbar"));
+            auto *visibility = restored.actionCollection()->action(QStringLiteral("show_lookup_toolbar"));
+            QVERIFY(toolbar && visibility);
+            QVERIFY(toolbar->isVisible());
+            visibility->trigger();
+            QVERIFY(!toolbar->isVisible());
+            QVERIFY(!group.readEntry("ShowLookupToolbar", true));
+        }
     }
 
     void temporaryLookupOverridesDisabledPolicyAndExpires()

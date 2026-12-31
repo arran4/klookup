@@ -1,6 +1,8 @@
 #include "../src/appicon.h"
 #include <QImage>
 #include <QPalette>
+#include <QPainter>
+#include <QSystemTrayIcon>
 #include <QtTest>
 
 class AppIconTest : public QObject
@@ -27,7 +29,7 @@ private slots:
         QCOMPARE(highDpi.size(), QSize(64, 64));
         QCOMPARE(highDpi.devicePixelRatio(), 2.0);
     }
-    void symbolicTrayUsesLightAndDarkPaletteColours()
+    void symbolicTraySurvivesIndependentPanelColours()
     {
         QPalette light;
         light.setColor(QPalette::WindowText, QColor(12, 20, 26));
@@ -35,30 +37,58 @@ private slots:
         dark.setColor(QPalette::WindowText, QColor(245, 248, 250));
         QVERIFY(QFile::exists(QStringLiteral(":/icons/org.kde.klookup-symbolic.svg")));
 
+        // Inspect the actual icon supplied to a tray host, not just a theme
+        // name or a non-null pixmap. The host can use the opposite palette.
+        QSystemTrayIcon tray;
         for (const auto &palette : {light, dark}) {
-            const QImage image = trayIconForPalette(palette).pixmap(22, 22).toImage();
-            QVERIFY(!image.isNull());
-            int painted = 0;
-            int transparent = 0;
-            int luminanceSum = 0;
-            for (int y = 0; y < image.height(); ++y) {
-                for (int x = 0; x < image.width(); ++x) {
-                    const QColor pixel = image.pixelColor(x, y);
-                    if (pixel.alpha() == 0) { ++transparent; continue; }
-                    if (pixel.alpha() < 250) continue; // Ignore anti-aliased edges.
-                    luminanceSum += (299 * pixel.red() + 587 * pixel.green() + 114 * pixel.blue()) / 1000;
-                    ++painted;
+            tray.setIcon(trayIconForPalette(palette));
+            for (const int size : {16, 22, 24, 32, 48, 64, 96}) {
+                const QImage image = tray.icon().pixmap(size, size).toImage();
+                QVERIFY(!image.isNull());
+                QCOMPARE(image.size(), QSize(size, size));
+                int transparent = 0;
+                int darkPixels = 0;
+                int lightPixels = 0;
+                for (int y = 0; y < image.height(); ++y) {
+                    for (int x = 0; x < image.width(); ++x) {
+                        const QColor pixel = image.pixelColor(x, y);
+                        if (pixel.alpha() == 0) ++transparent;
+                        if (pixel.alpha() < 250) continue;
+                        const int luminance = qGray(pixel.rgb());
+                        if (luminance < 100) ++darkPixels;
+                        if (luminance > 155) ++lightPixels;
+                    }
+                }
+                QVERIFY(transparent > 0);
+                // Both ink and keyline must survive small-size rasterisation.
+                QVERIFY(darkPixels >= size / 2);
+                QVERIFY(lightPixels >= size / 2);
+                if (palette.color(QPalette::WindowText).lightness() < 128)
+                    QVERIFY(darkPixels > lightPixels);
+                else
+                    QVERIFY(lightPixels > darkPixels);
+
+                for (const QColor &panel : {QColor(30, 32, 35), QColor(240, 241, 243)}) {
+                    QImage composited(size, size, QImage::Format_RGB32);
+                    composited.fill(panel);
+                    {
+                        QPainter painter(&composited);
+                        painter.drawImage(0, 0, image);
+                    }
+                    int contrasting = 0;
+                    for (int y = 0; y < size; ++y) {
+                        for (int x = 0; x < size; ++x) {
+                            if (qAbs(qGray(composited.pixel(x, y)) - qGray(panel.rgb())) > 120)
+                                ++contrasting;
+                        }
+                    }
+                    QVERIFY(contrasting >= size / 2);
                 }
             }
-            QVERIFY(painted > 0);
-            QVERIFY(transparent > 0);
-            // Icon rasterisation can transform individual channels slightly;
-            // verify the visible silhouette's contrast, not exact RGB bytes.
-            const int meanLuminance = luminanceSum / painted;
-            if (palette.color(QPalette::WindowText).lightness() < 128)
-                QVERIFY(meanLuminance < 100);
-            else
-                QVERIFY(meanLuminance > 155);
+            const auto highDpi = tray.icon().pixmap(QSize(32, 32), 2.0);
+            QVERIFY(!highDpi.isNull());
+            QCOMPARE(highDpi.size(), QSize(64, 64));
+            QCOMPARE(highDpi.devicePixelRatio(), 2.0);
         }
     }
 

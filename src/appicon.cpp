@@ -3,6 +3,8 @@
 #include <QImage>
 #include <QPixmap>
 #include <QPalette>
+#include <QPainter>
+#include <algorithm>
 
 QIcon applicationIcon()
 {
@@ -19,38 +21,60 @@ QIcon applicationIcon()
 
 QIcon trayIconForPalette(const QPalette &palette)
 {
-    // The full-colour launcher icon is too dark in some Plasma panel themes.
-    // Render the bundled CC0 symbolic silhouette using the active palette,
-    // rather than relying on SVG currentColor (not all tray hosts recolour it).
+    // A tray host can use a different colour scheme from this application.
+    // QSystemTrayIcon can transmit raster pixmaps which cannot be recoloured
+    // with the panel's currentColor. Keep the palette-coloured foreground,
+    // but provide a contrasting keyline so either panel scheme is legible.
     applicationIcon(); // register the statically linked Qt resources
     const QIcon symbolic(QStringLiteral(":/icons/org.kde.klookup-symbolic.svg"));
+    const QColor ink = palette.color(QPalette::Active, QPalette::WindowText);
+    const int luminance = qGray(ink.rgb());
+    const QColor outline = luminance < 128 ? QColor(Qt::white) : QColor(Qt::black);
+
     QIcon trayIcon;
-    for (const int size : {16, 22, 24, 32, 48}) {
-        QPixmap source = symbolic.pixmap(size, size);
-        if (source.isNull()) {
-            // A Qt installation without the SVG icon plugin still needs a
-            // palette-aware tray icon. Use the bundled raster alpha silhouette
-            // rather than returning the uncoloured full-size launcher icon.
-            const QImage fallback(QStringLiteral(":/icons/org.kde.klookup.png"));
-            if (!fallback.isNull())
-                source = QPixmap::fromImage(fallback.scaled(
-                    size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    for (const int size : {16, 22, 24, 32, 48, 64, 96}) {
+        const int stroke = std::max(1, size / 24);
+        const int contentSize = size - 2 * stroke;
+        const QPixmap source = symbolic.pixmap(contentSize, contentSize);
+        if (source.isNull())
+            continue;
+
+        // Leave room for the keyline even along the magnifier's handle.
+        QImage mask(size, size, QImage::Format_ARGB32);
+        mask.fill(Qt::transparent);
+        {
+            QPainter painter(&mask);
+            painter.drawPixmap(QRect(stroke, stroke, contentSize, contentSize), source);
         }
-        if (source.isNull()) continue;
-        // Recolour *pixels*, not an icon pixmap with an active Qt paint engine:
-        // icon rendering can otherwise alter the colour according to a style.
-        QImage image = source.toImage().convertToFormat(QImage::Format_ARGB32);
-        const QColor ink = palette.color(QPalette::WindowText);
-        for (int y = 0; y < image.height(); ++y) {
-            auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));
-            for (int x = 0; x < image.width(); ++x) {
-                const int alpha = qAlpha(line[x]);
-                line[x] = qRgba(ink.red(), ink.green(), ink.blue(), alpha);
+
+        QImage background(size, size, QImage::Format_ARGB32);
+        QImage foreground(size, size, QImage::Format_ARGB32);
+        for (int y = 0; y < size; ++y) {
+            auto *back = reinterpret_cast<QRgb *>(background.scanLine(y));
+            auto *front = reinterpret_cast<QRgb *>(foreground.scanLine(y));
+            for (int x = 0; x < size; ++x) {
+                int expandedAlpha = 0;
+                for (int sy = std::max(0, y - stroke); sy <= std::min(size - 1, y + stroke); ++sy) {
+                    for (int sx = std::max(0, x - stroke); sx <= std::min(size - 1, x + stroke); ++sx) {
+                        // A circular dilation avoids excessively square corners.
+                        if ((sx - x) * (sx - x) + (sy - y) * (sy - y) <= stroke * stroke)
+                            expandedAlpha = std::max(expandedAlpha, qAlpha(mask.pixel(sx, sy)));
+                    }
+                }
+                back[x] = qRgba(outline.red(), outline.green(), outline.blue(), expandedAlpha);
+                front[x] = qRgba(ink.red(), ink.green(), ink.blue(), qAlpha(mask.pixel(x, y)));
             }
         }
-        trayIcon.addPixmap(QPixmap::fromImage(image), QIcon::Normal, QIcon::Off);
+        {
+            QPainter painter(&background);
+            painter.drawImage(0, 0, foreground);
+        }
+        trayIcon.addPixmap(QPixmap::fromImage(background), QIcon::Normal, QIcon::Off);
     }
+
+    // Without an SVG renderer, keep the original two-tone branded tile rather
+    // than recolouring its opaque silhouette into an anonymous square.
     return trayIcon.isNull()
-        ? QIcon::fromTheme(QStringLiteral("edit-find"), applicationIcon())
+        ? QIcon(QStringLiteral(":/icons/org.kde.klookup.png"))
         : trayIcon;
 }

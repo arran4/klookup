@@ -1,10 +1,12 @@
 #include "providerdefaults.h"
 #include "presentationpolicy.h"
+#include "mangabakaexperimentalmodel.h"
 #include "settingssplitter.h"
 #include <QScrollArea>
 #include <QGridLayout>
 #include "providereligibility.h"
 #include <QSignalBlocker>
+#include <QPair>
 #include <KLocalizedString>
 #include "settingsdialog.h"
 #include "languagepreferences.h"
@@ -99,6 +101,35 @@ SettingsDialog::SettingsDialog(const QList<SearchProvider*> &providers, QWidget 
     m_providerPresentationMode->addItem(i18n("Generic"), QStringLiteral("generic"));
     auto *presentationForm = new QFormLayout;
     presentationForm->addRow(i18n("Presentation:"), m_providerPresentationMode);
+    // MangaBaka is currently the only built-in presentation with this ordered
+    // weight scale; do not imply the same semantics for unrelated providers.
+    m_mangaBakaTagWeightDefault = new QComboBox(providerDetails);
+    m_mangaBakaTagWeightDefault->setObjectName(QStringLiteral("mangaBakaDefaultTagWeight"));
+    const QString inheritedWeight = MangaBakaExperimentalModel::loadEffectivePreferences(QString()).minimumTagWeight;
+    const QList<QPair<QString, QString>> weightChoices{
+        {QStringLiteral("core"), i18n("Core")},
+        {QStringLiteral("defining"), i18n("Defining+")},
+        {QStringLiteral("recurrent"), i18n("Recurrent+")},
+        {QStringLiteral("incidental"), i18n("Incidental+")},
+        {QStringLiteral("unweighted"), i18n("Unweighted+")},
+        {QStringLiteral("all"), i18n("All")},
+    };
+    QString inheritedLabel;
+    for (const auto &choice : weightChoices)
+        if (choice.first == inheritedWeight)
+            inheritedLabel = choice.second;
+    m_mangaBakaTagWeightDefault->addItem(i18n("Inherit display default (%1)", inheritedLabel), QString());
+    for (const auto &choice : weightChoices)
+        m_mangaBakaTagWeightDefault->addItem(choice.second, choice.first);
+    m_mangaBakaTagWeightInitial = MangaBakaExperimentalModel::defaultTagWeightOverride();
+    const int weightIndex = m_mangaBakaTagWeightDefault->findData(m_mangaBakaTagWeightInitial);
+    m_mangaBakaTagWeightDefault->setCurrentIndex(weightIndex >= 0 ? weightIndex : 0);
+    m_mangaBakaTagWeightDefault->setToolTip(i18n("The starting tag detail level for MangaBaka results. Changes made in an individual result remain temporary unless saved as a default. Other providers are unaffected."));
+    auto *weightLabel = new QLabel(i18n("Default tag weight:"), providerDetails);
+    weightLabel->setBuddy(m_mangaBakaTagWeightDefault);
+    presentationForm->addRow(weightLabel, m_mangaBakaTagWeightDefault);
+    weightLabel->hide();
+    m_mangaBakaTagWeightDefault->hide();
     providerDetailsLayout->addLayout(presentationForm);
 
     auto loadPresentationCombo = [this](QComboBox *combo, const QString &providerId) {
@@ -120,11 +151,14 @@ SettingsDialog::SettingsDialog(const QList<SearchProvider*> &providers, QWidget 
             return;
         m_presentationDrafts.insert(provider->id(), m_providerPresentationMode->itemData(idx).toString());
     });
-    connect(m_listWidget, &QListWidget::currentRowChanged, this, [this, classification, loadPresentationCombo](int row) {
+    connect(m_listWidget, &QListWidget::currentRowChanged, this, [this, classification, loadPresentationCombo, weightLabel](int row) {
         const auto *item = m_listWidget->item(row);
         auto *provider = item ? item->data(Qt::UserRole).value<SearchProvider *>() : nullptr;
         classification->setText(provider ? provider->classification().description() : QString());
         loadPresentationCombo(m_providerPresentationMode, provider ? provider->id() : QString());
+        const bool mangaBaka = provider && provider->id() == QLatin1String("mangabaka");
+        weightLabel->setVisible(mangaBaka);
+        m_mangaBakaTagWeightDefault->setVisible(mangaBaka);
     });
     connect(m_listWidget, &QListWidget::currentRowChanged, options, [this, options](int row) {
         auto *item = m_listWidget->item(row);
@@ -733,6 +767,13 @@ void SettingsDialog::saveSettings()
                 presentationGroup.deleteEntry(key);
             else
                 presentationGroup.writeEntry(key, it.value());
+        }
+    }
+    if (m_mangaBakaTagWeightDefault) {
+        const QString selected = m_mangaBakaTagWeightDefault->currentData().toString();
+        if (selected != m_mangaBakaTagWeightInitial) {
+            MangaBakaExperimentalModel::setDefaultTagWeightOverride(selected);
+            m_mangaBakaTagWeightInitial = selected;
         }
     }
     genGroup.writeEntry(QStringLiteral("ShowRecentActivity"), m_showRecent->isChecked());

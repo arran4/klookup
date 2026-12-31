@@ -1,4 +1,4 @@
-# MangaBaka format choices
+# MangaBaka format and presentation choices
 
 The provider defaults to **All formats**, including novels. In Settings →
 Providers, select MangaBaka to show its options. Uncheck All formats and choose
@@ -30,3 +30,22 @@ Deterministic tests cover no filter, supported combinations and wire parameters,
 page continuity, clone snapshots, Apply/Cancel/reload, clearing the filter, invalid
 saved choices, every documented label, a novel and an unknown future type. Live
 API checks supplement, not replace, those fixtures.
+
+## Default tag weight in the presentation
+
+In Configure KLookup → Providers → MangaBaka, find **Default tag weight**
+beside Presentation. Choose **Recurrent+** to show recurring, defining and
+core tags when opening new MangaBaka results. Core, Defining+, Incidental+
+and All are alternative thresholds. Unweighted tags, implied tags and spoiler
+visibility remain separate controls. Apply or OK saves the choice; Cancel
+does not. Only MangaBaka currently has these relevance tiers, so the setting
+does not appear for unrelated providers.
+
+**Inherit display default** follows the existing global preference (Defining+
+if none is saved), without changing other saved MangaBaka preferences. The
+setting changes presentation, not the provider's search requests or formats.
+In the result view, tag-tier buttons remain temporary overrides; the Display
+Preferences section at the bottom also offers saving current preferences as
+the MangaBaka or global default, clearing the provider default, and resetting
+a temporary result override. An existing result override still takes priority
+until reset; new results use the saved threshold.

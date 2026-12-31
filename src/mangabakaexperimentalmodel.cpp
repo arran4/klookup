@@ -57,8 +57,11 @@ MangaBakaExperimentalModel::DisplayPreferences readPrefsGroup(const KConfigGroup
     MangaBakaExperimentalModel::DisplayPreferences prefs = fallback;
     prefs.expandAlternateTitles = group.readEntry(QStringLiteral("ExpandAlternateTitles"), fallback.expandAlternateTitles);
     if (group.hasKey(QStringLiteral("MinimumTagWeight"))) {
-        prefs.minimumTagWeight = MangaBakaExperimentalModel::normalizeMinimumWeight(
-            group.readEntry(QStringLiteral("MinimumTagWeight"), fallback.minimumTagWeight));
+        const QString weight = group.readEntry(QStringLiteral("MinimumTagWeight"), fallback.minimumTagWeight);
+        // An explicit "inherit" retains the provider group and its other choices,
+        // while allowing the tag threshold itself to follow the global default.
+        if (weight != QLatin1String("inherit"))
+            prefs.minimumTagWeight = MangaBakaExperimentalModel::normalizeMinimumWeight(weight);
     } else if (group.hasKey(QStringLiteral("ShowLowerTagTiers"))) {
         prefs.minimumTagWeight = group.readEntry(QStringLiteral("ShowLowerTagTiers"), false)
                                      ? QStringLiteral("all")
@@ -116,6 +119,18 @@ MangaBakaExperimentalModel::DisplayPreferences loadEffectivePreferencesWithScope
     return prefs;
 }
 
+// Use the same canonical/legacy precedence as loadEffectivePreferencesWithScope.
+// Editing the one setting must not create a canonical group that hides the other
+// saved preferences of an existing legacy MangaBaka presentation.
+KConfigGroup mangaBakaTagDefaultsGroup(const KSharedConfig::Ptr &config)
+{
+    KConfigGroup canonical(config, QStringLiteral("DisplayPreferences-mangabaka"));
+    KConfigGroup legacy(config, QStringLiteral("DisplayPreferences-mangabaka_experimental"));
+    if (!groupHasDisplayPrefs(canonical) && groupHasDisplayPrefs(legacy))
+        return legacy;
+    return canonical;
+}
+
 QString prettyWeightLabel(const QString &weightText)
 {
     const QString trimmed = weightText.trimmed();
@@ -159,6 +174,37 @@ bool MangaBakaExperimentalModel::isExperimentalResult(const QString &providerId,
 MangaBakaExperimentalModel::DisplayPreferences MangaBakaExperimentalModel::loadEffectivePreferences(const QString &providerId)
 {
     return loadEffectivePreferencesWithScope(providerId, nullptr);
+}
+
+QString MangaBakaExperimentalModel::defaultTagWeightOverride()
+{
+    const auto group = mangaBakaTagDefaultsGroup(KSharedConfig::openConfig(QStringLiteral("klookuprc")));
+    if (group.hasKey(QStringLiteral("MinimumTagWeight"))) {
+        const QString weight = group.readEntry(QStringLiteral("MinimumTagWeight"), QString());
+        if (weight == QLatin1String("inherit"))
+            return {};
+        return normalizeMinimumWeight(weight);
+    }
+    if (group.hasKey(QStringLiteral("ShowLowerTagTiers")))
+        return group.readEntry(QStringLiteral("ShowLowerTagTiers"), false)
+            ? QStringLiteral("all") : QStringLiteral("defining");
+    return {};
+}
+
+void MangaBakaExperimentalModel::setDefaultTagWeightOverride(const QString &value)
+{
+    auto group = mangaBakaTagDefaultsGroup(KSharedConfig::openConfig(QStringLiteral("klookuprc")));
+    // Keep an explicit inheritance marker rather than deleting the only
+    // canonical preference and accidentally restoring ignored legacy options.
+    if (value.isEmpty()) {
+        if (defaultTagWeightOverride().isEmpty())
+            return;
+        group.writeEntry(QStringLiteral("MinimumTagWeight"), QStringLiteral("inherit"));
+    } else {
+        group.writeEntry(QStringLiteral("MinimumTagWeight"), normalizeMinimumWeight(value));
+    }
+    group.deleteEntry(QStringLiteral("ShowLowerTagTiers"));
+    group.sync();
 }
 
 void MangaBakaExperimentalModel::clearSessionOverrides()

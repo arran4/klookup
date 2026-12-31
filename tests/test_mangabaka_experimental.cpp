@@ -14,6 +14,7 @@
 #include <KSharedConfig>
 #include <QBuffer>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
@@ -42,6 +43,17 @@
 
 namespace
 {
+
+class OtherSettingsProvider final : public SearchProvider
+{
+public:
+    using SearchProvider::SearchProvider;
+    QString id() const override { return QStringLiteral("other_settings_fixture"); }
+    QString name() const override { return QStringLiteral("Other provider"); }
+    void search(const QString &) override { ++requests; }
+    SearchProvider *clone(QObject *parent) const override { return new OtherSettingsProvider(parent); }
+    int requests = 0;
+};
 
 class MockReply final : public QNetworkReply
 {
@@ -395,6 +407,121 @@ private slots:
         QCOMPARE(standard.formats(), QStringList({QStringLiteral("novel")}));
         ProviderMangaBaka reloadedStd;
         QCOMPARE(reloadedStd.formats(), QStringList({QStringLiteral("novel")}));
+    }
+
+    void testPresentationTagWeightDefaultInSettings()
+    {
+        auto config = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
+        KConfigGroup global(config, QStringLiteral("DisplayPreferences"));
+        global.writeEntry(QStringLiteral("MinimumTagWeight"), QStringLiteral("incidental"));
+        global.sync();
+        KConfigGroup canonical(config, QStringLiteral("DisplayPreferences-mangabaka"));
+        canonical.writeEntry(QStringLiteral("ShowImpliedTags"), true);
+        canonical.sync();
+        ProviderMangaBaka manga;
+        OtherSettingsProvider other;
+
+        // Selecting another provider hides the MangaBaka presentation setting,
+        // and cancel must not write an explicit default.
+        {
+            SettingsDialog dialog({&manga, &other});
+            auto *list = dialog.findChild<QListWidget *>(QStringLiteral("nativeProviders"));
+            auto *weight = dialog.findChild<QComboBox *>(QStringLiteral("mangaBakaDefaultTagWeight"));
+            QVERIFY(list && weight);
+            list->setCurrentRow(0);
+            QVERIFY(!weight->isHidden());
+            QVERIFY(weight->currentData().toString().isEmpty());
+            QVERIFY(weight->currentText().contains(QStringLiteral("Incidental+")));
+            const int recurrent = weight->findData(QStringLiteral("recurrent"));
+            QVERIFY(recurrent >= 0);
+            weight->setCurrentIndex(recurrent);
+            list->setCurrentRow(1);
+            QVERIFY(weight->isHidden());
+            list->setCurrentRow(0);
+            QVERIFY(!weight->isHidden());
+            QCOMPARE(weight->currentData().toString(), QStringLiteral("recurrent"));
+            dialog.button(QDialogButtonBox::Cancel)->click();
+        }
+        QVERIFY(MangaBakaExperimentalModel::defaultTagWeightOverride().isEmpty());
+        QCOMPARE(MangaBakaExperimentalModel::loadEffectivePreferences(QStringLiteral("mangabaka")).minimumTagWeight,
+                 QStringLiteral("incidental"));
+
+        {
+            SettingsDialog dialog({&manga, &other});
+            auto *list = dialog.findChild<QListWidget *>(QStringLiteral("nativeProviders"));
+            auto *weight = dialog.findChild<QComboBox *>(QStringLiteral("mangaBakaDefaultTagWeight"));
+            QVERIFY(list && weight);
+            list->setCurrentRow(0);
+            weight->setCurrentIndex(weight->findData(QStringLiteral("recurrent")));
+            dialog.button(QDialogButtonBox::Apply)->click();
+        }
+        QCOMPARE(MangaBakaExperimentalModel::defaultTagWeightOverride(), QStringLiteral("recurrent"));
+        QCOMPARE(global.readEntry(QStringLiteral("MinimumTagWeight"), QString()), QStringLiteral("incidental"));
+        QVERIFY(canonical.readEntry(QStringLiteral("ShowImpliedTags"), false));
+
+        // A new result observes the default; a temporary result override is
+        // still reversible and independent of the saved preference.
+        MangaBakaExperimentalModel model;
+        SearchResult result;
+        result.id = QStringLiteral("settings-fixture");
+        model.setResult(result, {}, {}, QStringLiteral("MangaBaka"));
+        QCOMPARE(model.minimumTagWeight(), QStringLiteral("recurrent"));
+        model.setMinimumTagWeight(QStringLiteral("core"));
+        QCOMPARE(MangaBakaExperimentalModel::defaultTagWeightOverride(), QStringLiteral("recurrent"));
+        model.resetPerResultOverrides();
+        QCOMPARE(model.minimumTagWeight(), QStringLiteral("recurrent"));
+
+        {
+            SettingsDialog dialog({&manga, &other});
+            auto *list = dialog.findChild<QListWidget *>(QStringLiteral("nativeProviders"));
+            auto *weight = dialog.findChild<QComboBox *>(QStringLiteral("mangaBakaDefaultTagWeight"));
+            QVERIFY(list && weight);
+            list->setCurrentRow(0);
+            QCOMPARE(weight->currentData().toString(), QStringLiteral("recurrent"));
+            weight->setCurrentIndex(0);
+            dialog.button(QDialogButtonBox::Apply)->click();
+        }
+        QVERIFY(MangaBakaExperimentalModel::defaultTagWeightOverride().isEmpty());
+        const auto inherited = MangaBakaExperimentalModel::loadEffectivePreferences(QStringLiteral("mangabaka"));
+        QCOMPARE(inherited.minimumTagWeight, QStringLiteral("incidental"));
+        QVERIFY(inherited.showImpliedTags);
+        QCOMPARE(other.requests, 0);
+    }
+
+    void testTagWeightDefaultLegacyAndCanonicalPrecedence()
+    {
+        auto config = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
+        KConfigGroup global(config, QStringLiteral("DisplayPreferences"));
+        global.writeEntry(QStringLiteral("MinimumTagWeight"), QStringLiteral("core"));
+        global.sync();
+        KConfigGroup legacy(config, QStringLiteral("DisplayPreferences-mangabaka_experimental"));
+        legacy.writeEntry(QStringLiteral("ShowLowerTagTiers"), true);
+        legacy.writeEntry(QStringLiteral("IncludeUnweightedTags"), false);
+        legacy.sync();
+        QCOMPARE(MangaBakaExperimentalModel::defaultTagWeightOverride(), QStringLiteral("all"));
+
+        MangaBakaExperimentalModel::setDefaultTagWeightOverride(QStringLiteral("recurrent"));
+        QCOMPARE(legacy.readEntry(QStringLiteral("MinimumTagWeight"), QString()), QStringLiteral("recurrent"));
+        QVERIFY(!legacy.hasKey(QStringLiteral("ShowLowerTagTiers")));
+        auto prefs = MangaBakaExperimentalModel::loadEffectivePreferences(QStringLiteral("mangabaka"));
+        QCOMPARE(prefs.minimumTagWeight, QStringLiteral("recurrent"));
+        QVERIFY(!prefs.includeUnweightedTags);
+        MangaBakaExperimentalModel::setDefaultTagWeightOverride(QString());
+        prefs = MangaBakaExperimentalModel::loadEffectivePreferences(QStringLiteral("mangabaka"));
+        QCOMPARE(prefs.minimumTagWeight, QStringLiteral("core"));
+        QVERIFY(!prefs.includeUnweightedTags);
+
+        // A canonical group with only a weight key still shadows legacy
+        // options; selecting Inherit must not revive ignored legacy values.
+        KConfigGroup canonical(config, QStringLiteral("DisplayPreferences-mangabaka"));
+        canonical.writeEntry(QStringLiteral("MinimumTagWeight"), QStringLiteral("defining"));
+        canonical.sync();
+        QVERIFY(MangaBakaExperimentalModel::loadEffectivePreferences(QStringLiteral("mangabaka")).includeUnweightedTags);
+        MangaBakaExperimentalModel::setDefaultTagWeightOverride(QString());
+        prefs = MangaBakaExperimentalModel::loadEffectivePreferences(QStringLiteral("mangabaka"));
+        QCOMPARE(prefs.minimumTagWeight, QStringLiteral("core"));
+        QVERIFY(prefs.includeUnweightedTags);
+        QVERIFY(MangaBakaExperimentalModel::defaultTagWeightOverride().isEmpty());
     }
 
     void testRealApiV2TagsWeightsHierarchySpoilersAndFiltering()

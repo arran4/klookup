@@ -188,6 +188,80 @@ private slots:
         QCOMPARE(window.reusableAutoTab()->query(), QStringLiteral("resumed query"));
     }
 
+    void temporaryLookupOverridesDisabledPolicyAndExpires()
+    {
+        using namespace ClipboardPolicy;
+        MainWindow window;
+        KConfigGroup group(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("General"));
+        Policy policy;
+        policy.autoDebounceMs = 80;
+        write(group, policy);
+        group.sync();
+
+        auto *temporary = window.actionCollection()->action(QStringLiteral("temporary_auto_lookup"));
+        auto *pause = window.actionCollection()->action(QStringLiteral("pause_auto_lookup"));
+        QVERIFY(temporary && temporary->isCheckable() && pause);
+        QVERIFY(!temporary->isChecked());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QGuiApplication::clipboard()->setText(QStringLiteral("before override"));
+        QTest::qWait(160);
+        QVERIFY(!window.reusableAutoTab());
+
+        temporary->trigger();
+        QVERIFY(temporary->isChecked());
+        QTRY_VERIFY(window.reusableAutoTab());
+        QCOMPARE(window.reusableAutoTab()->query(), QStringLiteral("before override"));
+        QCOMPARE(read(group).capture, Capture::Never);
+        QVERIFY(!read(group).autoLookupEnabled);
+        QVERIFY(!read(group).autoOnlineEnabled);
+
+        QGuiApplication::clipboard()->setText(QStringLiteral("next eligible copy"));
+        QTRY_COMPARE(window.reusableAutoTab()->query(), QStringLiteral("next eligible copy"));
+        auto *secret = new QMimeData;
+        secret->setText(QStringLiteral("password manager content"));
+        secret->setData(QStringLiteral("x-kde-passwordManagerHint"), QByteArrayLiteral("secret"));
+        QGuiApplication::clipboard()->setMimeData(secret);
+        QTest::qWait(160);
+        QCOMPARE(window.reusableAutoTab()->query(), QStringLiteral("next eligible copy"));
+
+        QGuiApplication::clipboard()->setText(QStringLiteral("cancel this pending copy"));
+        temporary->trigger();
+        QVERIFY(!temporary->isChecked());
+        QTest::qWait(160);
+        QCOMPARE(window.reusableAutoTab()->query(), QStringLiteral("next eligible copy"));
+
+        // Pause and temporary lookup are mutually exclusive.
+        pause->trigger();
+        QVERIFY(window.isAutoLookupPaused());
+        temporary->trigger();
+        QVERIFY(temporary->isChecked());
+        QVERIFY(!window.isAutoLookupPaused());
+        QGuiApplication::clipboard()->setText(QStringLiteral("hide cancels this"));
+        window.hide();
+        QVERIFY(!temporary->isChecked());
+        QTest::qWait(160);
+        QCOMPARE(window.reusableAutoTab()->query(), QStringLiteral("next eligible copy"));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(!temporary->isChecked());
+        QGuiApplication::clipboard()->setText(QStringLiteral("still disabled"));
+        QTest::qWait(160);
+        QCOMPARE(window.reusableAutoTab()->query(), QStringLiteral("next eligible copy"));
+
+        temporary->trigger();
+        window.showMinimized();
+        QTRY_VERIFY(!temporary->isChecked());
+        window.showNormal();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        temporary->trigger();
+        QVERIFY(temporary->isChecked());
+        window.close();
+        QVERIFY(!temporary->isChecked());
+        QVERIFY(!read(group).autoLookupEnabled);
+        QCOMPARE(read(group).capture, Capture::Never);
+    }
+
     void inputSourcesAreMutuallyExclusiveAndShortcutsStaySeparate()
     {
         using namespace ClipboardPolicy;

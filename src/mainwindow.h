@@ -80,6 +80,8 @@ signals:
 protected:
     bool queryClose() override;
     void changeEvent(QEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private slots:
     void onClipboardChanged();
@@ -107,6 +109,9 @@ private:
     bool hasVisibleKLookupWindow() const;
     void handleClipboardEvent(ClipboardPolicy::Event event);
     void dispatchPendingAutoLookup();
+    void setTemporaryAutoLookup(bool enabled);
+    void cancelPendingAutoLookup();
+    ClipboardPolicy::Policy effectiveClipboardPolicy() const;
     void restoreVerifiedLocalStatus(SearchProvider *provider);
     static QString providerIdentityTokenForProvider(const SearchProvider *provider);
 
@@ -132,6 +137,8 @@ private:
     QString m_pendingAutoLookupText;
     QTimer *m_autoLookupDebounceTimer = nullptr;
     QAction *m_pauseAutoLookupAction = nullptr;
+    QAction *m_temporaryAutoLookupAction = nullptr;
+    bool m_temporaryAutoLookup = false;
     bool m_clipboardReady = false;
     bool m_autoLookupPaused = false;
     bool m_hadFocus = false;

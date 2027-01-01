@@ -3,6 +3,7 @@
 
 #include "mangabakaexperimentalmodel.h"
 #include "languagepreferences.h"
+#include "structuredpresentationmodel.h"
 #include <KConfigGroup>
 #include <KLocalizedString>
 #include <KSharedConfig>
@@ -42,6 +43,7 @@ bool groupHasDisplayPrefs(const KConfigGroup &group)
         "ShowImpliedTags",
         "RevealSpoilers",
         "AutoLoadArtwork",
+        "ArtworkPolicy",
         "CompactLayout",
     };
     for (const char *k : keys) {
@@ -71,6 +73,13 @@ MangaBakaExperimentalModel::DisplayPreferences readPrefsGroup(const KConfigGroup
     prefs.includeUnweightedTags = group.readEntry(QStringLiteral("IncludeUnweightedTags"), fallback.includeUnweightedTags);
     prefs.revealSpoilers = group.readEntry(QStringLiteral("RevealSpoilers"), fallback.revealSpoilers);
     prefs.autoLoadArtwork = group.readEntry(QStringLiteral("AutoLoadArtwork"), fallback.autoLoadArtwork);
+    if (group.hasKey(QStringLiteral("ArtworkPolicy"))) {
+        const QString mode = group.readEntry(QStringLiteral("ArtworkPolicy")).trimmed().toLower();
+        if (mode == QLatin1String("never") || mode == QLatin1String("disabled") || mode == QLatin1String("click"))
+            prefs.autoLoadArtwork = false;
+        else if (mode == QLatin1String("always") || mode == QLatin1String("auto"))
+            prefs.autoLoadArtwork = true;
+    }
     prefs.compactLayout = group.readEntry(QStringLiteral("CompactLayout"), fallback.compactLayout);
     return prefs;
 }
@@ -257,8 +266,13 @@ void MangaBakaExperimentalModel::setPalette(const QPalette &palette)
 void MangaBakaExperimentalModel::setNetworkAccessManager(QNetworkAccessManager *nam)
 {
     if (nam && nam != m_nam) {
+        const bool wasLoading = (m_artworkReply != nullptr) || (m_artworkState == QLatin1String("loading"));
         abortArtworkReply();
         m_nam = nam;
+        if (wasLoading) {
+            m_artworkState = m_coverUrl.isEmpty() ? QStringLiteral("none") : QStringLiteral("hidden");
+            emit artworkChanged();
+        }
     }
 }
 
@@ -328,7 +342,8 @@ void MangaBakaExperimentalModel::setResult(const SearchResult &result,
                                            const ResultContent &content,
                                            const QString &providerName)
 {
-    abortArtworkReply();
+    const QString prevResultId = m_result.id;
+    const QString prevCoverUrl = m_coverUrl;
     m_result = result;
     m_metadata = metadata;
     m_content = content;
@@ -565,12 +580,12 @@ void MangaBakaExperimentalModel::setResult(const SearchResult &result,
     if (m_preferredTitle.isEmpty() && !m_allTitles.isEmpty())
         m_preferredTitle = m_allTitles.first().toMap().value(QStringLiteral("title")).toString();
 
-    // Cover artwork URL (#146): never automatically fetched unless user explicitly opted in
+    // Cover artwork URL (#146): preserve state for an unchanged result; abort obsolete replies on change.
     const QUrl safeCover = Metadata::safeWebUrl(payload.value(QStringLiteral("cover_url")).toString());
-    m_coverUrl = safeCover.toString();
-    m_artworkSource.clear();
-    m_artworkError.clear();
-    m_artworkState = m_coverUrl.isEmpty() ? QStringLiteral("none") : QStringLiteral("hidden");
+    const QString newCoverUrl = safeCover.toString();
+    const bool sameCoverTarget = !prevResultId.isEmpty() && prevResultId == result.id &&
+                                 !newCoverUrl.isEmpty() && prevCoverUrl == newCoverUrl;
+    const auto artworkPolicy = StructuredPresentationModel::effectiveArtworkPolicy(QStringLiteral("mangabaka"));
 
     // Load effective display preferences (#144)
     const QString resultKey = result.id;
@@ -581,6 +596,29 @@ void MangaBakaExperimentalModel::setResult(const SearchResult &result,
     } else {
         m_prefs = loadEffectivePreferencesWithScope(QStringLiteral("mangabaka"), &m_preferenceScope);
     }
+
+    const bool artworkDisabled = (artworkPolicy == StructuredPresentationModel::ArtworkLoadPolicy::Disabled);
+    bool shouldAutoLoad = false;
+    m_coverUrl = newCoverUrl;
+    if (artworkDisabled) {
+        abortArtworkReply();
+        m_artworkSource.clear();
+        m_artworkError.clear();
+        m_artworkState = QStringLiteral("none");
+    } else if (sameCoverTarget) {
+        if (m_artworkState == QLatin1String("none"))
+            m_artworkState = QStringLiteral("hidden");
+        if (m_artworkState == QLatin1String("hidden") && m_prefs.autoLoadArtwork)
+            shouldAutoLoad = true;
+    } else {
+        abortArtworkReply();
+        m_artworkSource.clear();
+        m_artworkError.clear();
+        m_artworkState = m_coverUrl.isEmpty() ? QStringLiteral("none") : QStringLiteral("hidden");
+        if (m_prefs.autoLoadArtwork && !m_coverUrl.isEmpty())
+            shouldAutoLoad = true;
+    }
+
     updatePreferenceScopeNote();
     rebuildVisibleTags();
 
@@ -590,7 +628,7 @@ void MangaBakaExperimentalModel::setResult(const SearchResult &result,
     emit tagSelectionChanged();
     emit feedbackChanged();
 
-    if (m_prefs.autoLoadArtwork && !m_coverUrl.isEmpty())
+    if (shouldAutoLoad)
         loadArtwork();
 }
 
@@ -885,9 +923,31 @@ void MangaBakaExperimentalModel::abortArtworkReply()
     }
 }
 
+void MangaBakaExperimentalModel::abortArtworkIfDifferentResult(const QString &resultId)
+{
+    if (m_result.id == resultId)
+        return;
+    if (m_artworkReply) {
+        abortArtworkReply();
+        m_artworkState = m_coverUrl.isEmpty() ? QStringLiteral("none") : QStringLiteral("hidden");
+        emit artworkChanged();
+    }
+}
+
 void MangaBakaExperimentalModel::loadArtwork()
 {
     if (m_coverUrl.isEmpty() || !m_nam)
+        return;
+    if (StructuredPresentationModel::effectiveArtworkPolicy(QStringLiteral("mangabaka")) ==
+        StructuredPresentationModel::ArtworkLoadPolicy::Disabled) {
+        abortArtworkReply();
+        m_artworkSource.clear();
+        m_artworkError.clear();
+        m_artworkState = QStringLiteral("none");
+        emit artworkChanged();
+        return;
+    }
+    if (m_artworkState == QLatin1String("loading") && m_artworkReply)
         return;
     const QUrl url = Metadata::safeWebUrl(m_coverUrl);
     if (url.isEmpty() || url.scheme() != QLatin1String("https")) {

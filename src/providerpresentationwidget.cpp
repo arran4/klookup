@@ -115,11 +115,15 @@ void ProviderPresentationWidget::setResult(const QString &providerId,
     m_qmlErrors.clear();
     const ProviderPresentationSpec *spec = PresentationRegistry::findForResult(providerId, result);
     if (!spec || !useQml) {
+        m_structuredModel->abortArtworkIfDifferentResult(providerId, result.id);
+        if (m_mangaBakaWidget)
+            m_mangaBakaWidget->model()->abortArtworkIfDifferentResult(result.id);
         showGenericFallback(result, metadata, content, providerName);
         return;
     }
 
     if (spec->usesDedicatedMangaBakaHost) {
+        m_structuredModel->abortArtworkIfDifferentResult(providerId, result.id);
         m_mangaBakaWidget->setPalette(palette());
         m_mangaBakaWidget->setResult(result, metadata, content, providerName);
         if (m_mangaBakaWidget->isUsingQml()) {
@@ -133,6 +137,8 @@ void ProviderPresentationWidget::setResult(const QString &providerId,
         return;
     }
 
+    if (m_mangaBakaWidget)
+        m_mangaBakaWidget->model()->abortArtworkIfDifferentResult(result.id);
     m_structuredModel->setPalette(palette());
     QVariantMap mapped;
     if (spec->mapper)

@@ -124,6 +124,7 @@ public:
     void clear();
     void setPalette(const QPalette &palette);
     void setNetworkAccessManager(QNetworkAccessManager *nam);
+    void abortArtworkIfDifferentResult(const QString &resultId);
 
     static bool isExperimentalResult(const QString &providerId, const SearchResult &result);
     static DisplayPreferences loadEffectivePreferences(const QString &providerId);

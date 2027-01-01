@@ -25,8 +25,22 @@ CMake installs the set into hicolor. The app embeds the scalable primary and a
 256px PNG fallback, so running from the build tree needs no theme installation.
 The stable icon name is `org.kde.klookup` in windows, launcher, notifications
 and KRunner. The tray instead uses the embedded symbolic variant recoloured
-from the active Qt palette, avoiding a dark-on-dark icon when Plasma's panel
-uses a dark colour scheme. The tray icon updates on palette changes. The desktop-file identity is the same on Wayland.
+from the active Qt palette with a contrasting keyline. A tray host can use a
+different colour scheme from the application; the keyline keeps the raster
+icon visible on either light or dark panels. The installed symbolic SVG also
+retains the KDE current-colour stylesheet for theme consumers. An embedded
+256px raster mask generated from the same symbolic SVG is the source of the
+tray pixmaps, including on Qt installations without the SVG icon engine.
+This keeps the symbolic shape rather than flattening the launcher tile into
+a monochrome square. The tray icon updates on palette changes.
+
+Regenerate the embedded symbolic mask whenever its SVG source changes:
+
+```sh
+inkscape icons/symbolic/apps/org.kde.klookup-symbolic.svg \
+    --export-width=256 --export-height=256 \
+    --export-filename=icons/symbolic/apps/org.kde.klookup-symbolic.png
+``` The desktop-file identity is the same on Wayland.
 
 Actions use standard themed icons: `edit-find`, `internet-web-browser`,
 `list-add` (load more), `window-new`, `document-open-recent`, `edit-clear`,

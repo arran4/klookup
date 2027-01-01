@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gui name="klookup"
-     version="1"
+     version="2"
      xmlns="http://www.kde.org/standards/kxmlgui/1.0"
      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
      xsi:schemaLocation="http://www.kde.org/standards/kxmlgui/1.0
                          http://www.kde.org/standards/kxmlgui/1.0/kxmlgui.xsd">
+  <MenuBar>
+    <Menu name="lookup"><text>&amp;Lookup</text>
+      <Action name="search_clipboard"/>
+      <Action name="pause_auto_lookup"/>
+      <Action name="temporary_auto_lookup"/>
+    </Menu>
+  </MenuBar>
 </gui>

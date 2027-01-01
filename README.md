@@ -251,6 +251,8 @@ By default, **KLookup does not passively monitor the clipboard/selection or run 
 | **Automatically search clipboard** | Never (default), opened from tray, clipboard changed, window gains focus, or global shortcut used | Which event may run an automatic search |
 | **Enable automatic lookup when a KLookup window is visible** | Checkbox (off by default) | Runs debounced automatic searches into a reusable session-only tab while KLookup is open, honoring char/word limits |
 
+For a temporary session, choose **Lookup → Automatic Clipboard Lookup While Open**. This searches eligible current clipboard text and subsequent copies without changing your permanent settings. It switches off when you uncheck it, minimize, close or hide the main window. Existing provider approvals and clipboard limits still apply; temporary automatic capture is not recorded or announced.
+
 Automatic capture rejects URLs, email-like text, local file paths, password-manager secret hints, and multiline/binary input; eligible text runs only against verified local sources (such as `localdocs`) unless **Allow automatic online lookups** and specific online providers are explicitly enabled in Settings. See [Clipboard policy and privacy](docs/clipboard-policy.md) and [Recent activity](docs/recent-activity.md).
 
 A standalone lightweight selection popup without an open KLookup window remains tracked as future desktop work under [#88](https://github.com/arran4/klookup/issues/88).

@@ -38,6 +38,8 @@ Q_LOGGING_CATEGORY(KLOOKUP_PLUGINS, "klookup.plugins", QtWarningMsg)
 #include <QSystemTrayIcon>
 #include <QMenu>
 #include <QCloseEvent>
+#include <QHideEvent>
+#include <QShowEvent>
 #include <QLabel>
 #include <QEvent>
 #include <QClipboard>
@@ -250,6 +252,16 @@ void MainWindow::setupActions()
     m_pauseAutoLookupAction->setChecked(false);
     connect(m_pauseAutoLookupAction, &QAction::toggled, this, &MainWindow::setAutoLookupPaused);
 
+    m_temporaryAutoLookupAction = actionCollection()->addAction(QStringLiteral("temporary_auto_lookup"));
+    m_temporaryAutoLookupAction->setText(i18n("Automatic Clipboard Lookup While Open"));
+    m_temporaryAutoLookupAction->setIcon(QIcon::fromTheme(QStringLiteral("edit-find")));
+    m_temporaryAutoLookupAction->setToolTip(i18n("Temporarily search eligible clipboard text using approved sources; stops when this window is hidden or closed"));
+    m_temporaryAutoLookupAction->setCheckable(true);
+    m_temporaryAutoLookupAction->setEnabled(false);
+    m_temporaryAutoLookupAction->setShortcutContext(Qt::WindowShortcut);
+    QWidget::addAction(m_temporaryAutoLookupAction);
+    connect(m_temporaryAutoLookupAction, &QAction::toggled, this, &MainWindow::setTemporaryAutoLookup);
+
     // Local shortcuts are active only in the KLookup window. Global shortcuts
     // remain opt-in and must not claim keys through KGlobalAccel by default.
     const auto localAction = [this](const QString &id, const QString &title, const QKeySequence &key) {
@@ -257,7 +269,7 @@ void MainWindow::setupActions()
         action->setText(title);
         actionCollection()->setDefaultShortcut(action, key);
         action->setShortcutContext(Qt::WindowShortcut);
-        QWidget::addAction(action); // The KXMLGUI resource has no menu actions.
+        QWidget::addAction(action); // Keep the window-local shortcut active.
         return action;
     };
     auto *closeTab = localAction(QStringLiteral("close_current_tab"), i18n("Close Current Search Tab"),
@@ -425,13 +437,67 @@ void MainWindow::searchClipboardNow()
 void MainWindow::setAutoLookupPaused(bool paused)
 {
     m_autoLookupPaused = paused;
-    if (paused && m_autoLookupDebounceTimer) {
-        m_autoLookupDebounceTimer->stop();
-        m_pendingAutoLookupText.clear();
+    if (paused) {
+        setTemporaryAutoLookup(false);
+        cancelPendingAutoLookup();
     }
     if (m_pauseAutoLookupAction && m_pauseAutoLookupAction->isChecked() != paused) {
         m_pauseAutoLookupAction->setChecked(paused);
     }
+}
+
+void MainWindow::cancelPendingAutoLookup()
+{
+    if (m_autoLookupDebounceTimer)
+        m_autoLookupDebounceTimer->stop();
+    m_pendingAutoLookupText.clear();
+}
+
+ClipboardPolicy::Policy MainWindow::effectiveClipboardPolicy() const
+{
+    KConfigGroup group(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("General"));
+    auto policy = ClipboardPolicy::read(group);
+    if (m_temporaryAutoLookup) {
+        policy.capture = ClipboardPolicy::Capture::Visible;
+        policy.trigger = ClipboardPolicy::Trigger::ClipboardChanged;
+        policy.autoLookupEnabled = true;
+        policy.autoHistoryMode = ClipboardPolicy::AutoHistoryMode::Never;
+    }
+    return policy;
+}
+
+void MainWindow::setTemporaryAutoLookup(bool enabled)
+{
+    enabled = enabled && m_clipboardReady && isVisible() && !isMinimized();
+    if (enabled != m_temporaryAutoLookup) {
+        cancelPendingAutoLookup();
+        m_temporaryAutoLookup = enabled;
+        if (enabled) {
+            // This explicit, session-only override supersedes a temporary pause.
+            setAutoLookupPaused(false);
+            m_lastCapturedClipboardText.clear();
+            m_lastAutoSearchClipboardText.clear();
+        }
+    }
+    if (m_temporaryAutoLookupAction && m_temporaryAutoLookupAction->isChecked() != enabled)
+        m_temporaryAutoLookupAction->setChecked(enabled);
+    if (enabled)
+        handleClipboardEvent(ClipboardPolicy::Event::ClipboardChanged);
+}
+
+void MainWindow::hideEvent(QHideEvent *event)
+{
+    setTemporaryAutoLookup(false);
+    if (m_temporaryAutoLookupAction)
+        m_temporaryAutoLookupAction->setEnabled(false);
+    KXmlGuiWindow::hideEvent(event);
+}
+
+void MainWindow::showEvent(QShowEvent *event)
+{
+    KXmlGuiWindow::showEvent(event);
+    if (m_temporaryAutoLookupAction)
+        m_temporaryAutoLookupAction->setEnabled(!isMinimized());
 }
 
 bool MainWindow::isAutoLookupPaused() const
@@ -503,9 +569,8 @@ void MainWindow::dispatchPendingAutoLookup()
     m_pendingAutoLookupText.clear();
     if (text.isEmpty() || !m_clipboardReady || m_autoLookupPaused)
         return;
-    KConfigGroup group(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("General"));
-    const auto policy = ClipboardPolicy::read(group);
-    const bool hasVisibleWindow = hasVisibleKLookupWindow();
+    const auto policy = effectiveClipboardPolicy();
+    const bool hasVisibleWindow = m_temporaryAutoLookup ? (isVisible() && !isMinimized()) : hasVisibleKLookupWindow();
     const bool focused = isActiveWindow();
     if (!policy.permitsCapture(hasVisibleWindow, focused) || !policy.permitsAutomaticLookup(hasVisibleWindow, focused))
         return;
@@ -516,9 +581,10 @@ void MainWindow::handleClipboardEvent(ClipboardPolicy::Event event)
 {
     if (!m_clipboardReady || m_autoLookupPaused)
         return;
-    KConfigGroup group(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("General"));
-    const auto policy = ClipboardPolicy::read(group);
-    const bool hasVisibleWindow = hasVisibleKLookupWindow();
+    const auto policy = effectiveClipboardPolicy();
+    const bool hasVisibleWindow = m_temporaryAutoLookup ? (isVisible() && !isMinimized()) : hasVisibleKLookupWindow();
+    if (m_temporaryAutoLookup && event != ClipboardPolicy::Event::ClipboardChanged)
+        return;
     if (!policy.permitsCapture(hasVisibleWindow, isActiveWindow())) {
         if (m_autoLookupDebounceTimer)
             m_autoLookupDebounceTimer->stop();
@@ -526,6 +592,11 @@ void MainWindow::handleClipboardEvent(ClipboardPolicy::Event event)
         return;
     }
     const auto *clipboard = QGuiApplication::clipboard();
+    if (m_temporaryAutoLookup && policy.inputSource == ClipboardPolicy::InputSource::PrimarySelection &&
+        !clipboard->supportsSelection()) {
+        cancelPendingAutoLookup();
+        return;
+    }
     const QClipboard::Mode mode =
         (policy.inputSource == ClipboardPolicy::InputSource::PrimarySelection && clipboard->supportsSelection())
             ? QClipboard::Selection
@@ -560,6 +631,8 @@ void MainWindow::handleClipboardEvent(ClipboardPolicy::Event event)
             m_autoLookupDebounceTimer->stop();
         m_pendingAutoLookupText.clear();
         processClipboardText(decision.text, true);
+    } else if (m_temporaryAutoLookup) {
+        cancelPendingAutoLookup();
     } else if (changed) {
         if (m_autoLookupDebounceTimer)
             m_autoLookupDebounceTimer->stop();
@@ -590,6 +663,12 @@ void MainWindow::notifyClipboardShortcutUsed()
 void MainWindow::changeEvent(QEvent *event)
 {
     KXmlGuiWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange) {
+        if (isMinimized())
+            setTemporaryAutoLookup(false);
+        if (m_temporaryAutoLookupAction)
+            m_temporaryAutoLookupAction->setEnabled(isVisible() && !isMinimized());
+    }
     if (event->type() == QEvent::ActivationChange) {
         const bool focused = isActiveWindow();
         const bool gained = focused && !m_hadFocus;
@@ -614,11 +693,12 @@ void MainWindow::processClipboardText(const QString &rawText, bool autoSearch)
         }
         m_lastAutoSearchClipboardText = decision.text;
 
-        if (clipboardSearchNotificationsEnabled()) {
+        if (!m_temporaryAutoLookup && clipboardSearchNotificationsEnabled()) {
             emitClipboardNotification(decision.text);
         }
 
-        m_recent->recordCapture(decision.text);
+        if (!m_temporaryAutoLookup)
+            m_recent->recordCapture(decision.text);
         performSearchInternal(decision.text, true, true);
     } else {
         m_recent->recordCapture(text);
@@ -987,8 +1067,7 @@ QueryScope MainWindow::automaticLookupScopeForPolicy(const ClipboardPolicy::Poli
 
 void MainWindow::performAutomaticLookup(const QString &query, const QueryScope &scope)
 {
-    KConfigGroup genGroup(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("General"));
-    const auto policy = ClipboardPolicy::read(genGroup);
+    const auto policy = effectiveClipboardPolicy();
     const QueryScope policyScope = automaticLookupScopeForPolicy(policy);
     QueryScope effectiveScope = policyScope;
     if (scope.restricted) {
@@ -1068,6 +1147,7 @@ void MainWindow::performSearchScoped(const QString &query, const QueryScope &sco
 
 bool MainWindow::queryClose()
 {
+    setTemporaryAutoLookup(false);
     KSharedConfig::Ptr config = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
     KConfigGroup genGroup(config, QStringLiteral("General"));
     bool minimizeToTray = genGroup.readEntry(QStringLiteral("MinimizeToTray"), true);

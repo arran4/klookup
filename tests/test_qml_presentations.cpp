@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "isolatedguitest.h"
+#include "mangabakaexperimentalmodel.h"
+#include "mangabakaexperimentalwidget.h"
 #include "presentationpolicy.h"
+#include "providerdefaults.h"
 #include "providerpackage.h"
 #include "providerpresentationwidget.h"
 #include "resultdetailwindow.h"
@@ -11,12 +14,18 @@
 #include "structuredpresentationmodel.h"
 #include <KConfigGroup>
 #include <KSharedConfig>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QListWidget>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QPainter>
+#include <QPointer>
 #include <QPushButton>
 #ifdef KLOOKUP_HAS_QML_MANGABAKA
 #include <QQuickItem>
@@ -30,6 +39,91 @@
 
 namespace
 {
+class ManualArtworkReply final : public QNetworkReply
+{
+    Q_OBJECT
+public:
+    explicit ManualArtworkReply(const QNetworkRequest &req, QObject *parent = nullptr)
+        : QNetworkReply(parent)
+    {
+        setRequest(req);
+        setUrl(req.url());
+        open(QIODevice::ReadOnly);
+    }
+
+    void finishWithPng(const QByteArray &bytes)
+    {
+        if (m_finished)
+            return;
+        m_body = bytes;
+        m_pos = 0;
+        m_finished = true;
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
+        setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("image/png"));
+        setFinished(true);
+        emit readyRead();
+        emit finished();
+    }
+
+    void abort() override
+    {
+        if (m_finished)
+            return;
+        aborted = true;
+        m_finished = true;
+        setError(OperationCanceledError, QStringLiteral("Cancelled"));
+        setFinished(true);
+        emit finished();
+    }
+
+    qint64 bytesAvailable() const override { return (m_body.size() - m_pos) + QIODevice::bytesAvailable(); }
+    bool aborted = false;
+
+protected:
+    qint64 readData(char *data, qint64 max) override
+    {
+        const qint64 n = qMin<qint64>(max, m_body.size() - m_pos);
+        if (n <= 0)
+            return -1;
+        memcpy(data, m_body.constData() + m_pos, n);
+        m_pos += n;
+        return n;
+    }
+
+private:
+    QByteArray m_body;
+    qint64 m_pos = 0;
+    bool m_finished = false;
+};
+
+class ManualArtworkNam final : public QNetworkAccessManager
+{
+public:
+    explicit ManualArtworkNam(QObject *parent = nullptr) : QNetworkAccessManager(parent) {}
+    int requests = 0;
+    QList<QPointer<ManualArtworkReply>> replies;
+
+protected:
+    QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *) override
+    {
+        ++requests;
+        auto *reply = new ManualArtworkReply(request, this);
+        replies.append(reply);
+        return reply;
+    }
+};
+
+QByteArray makeTinyPng()
+{
+    QImage img(8, 8, QImage::Format_ARGB32);
+    img.fill(QColor(QStringLiteral("#3daee9")));
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    img.save(&buffer, "PNG");
+    return bytes;
+}
+
 class CountingProvider final : public SearchProvider
 {
     Q_OBJECT
@@ -97,10 +191,14 @@ private slots:
     void init()
     {
         PresentationRegistry::clearRegisteredSpecsForTesting();
+        MangaBakaExperimentalModel::clearSessionOverrides();
         auto cfg = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
         cfg->deleteGroup(QStringLiteral("General"));
         cfg->deleteGroup(QStringLiteral("Presentation"));
         cfg->deleteGroup(QStringLiteral("DisplayPreferences"));
+        cfg->deleteGroup(QStringLiteral("DisplayPreferences-anilist"));
+        cfg->deleteGroup(QStringLiteral("DisplayPreferences-mangabaka"));
+        cfg->deleteGroup(QStringLiteral("DisplayPreferences-mangadex"));
         cfg->sync();
     }
 
@@ -673,6 +771,318 @@ private slots:
             host.setResult(genericId, textRes, {}, {}, genericId, true);
             QVERIFY(!host.isUsingQml());
             QCOMPARE(host.activeKind(), ProviderPresentationWidget::ActiveKind::Generic);
+        }
+    }
+
+    void testArtworkStatePreservationCancellationAndPolicy()
+    {
+        const QByteArray png = makeTinyPng();
+        PresentationPolicy::setExperimentalEnabled(true);
+
+        SearchResult ani1;
+        ani1.id = QStringLiteral("101");
+        ani1.title = QStringLiteral("Anime One");
+        ani1.url = QStringLiteral("https://anilist.co/anime/101");
+        ani1.type = QStringLiteral("anime");
+        ani1.additionalData = QVariantMap{
+            {QStringLiteral("cover_url"), QStringLiteral("https://s4.anilist.co/cover-101.png")},
+            {QStringLiteral("score"), 85},
+        };
+
+        SearchResult ani2;
+        ani2.id = QStringLiteral("202");
+        ani2.title = QStringLiteral("Anime Two");
+        ani2.url = QStringLiteral("https://anilist.co/anime/202");
+        ani2.type = QStringLiteral("anime");
+        ani2.additionalData = QVariantMap{
+            {QStringLiteral("cover_url"), QStringLiteral("https://s4.anilist.co/cover-202.png")},
+        };
+
+        // 1. Auto-load enabled: toggling QML -> Generic -> QML preserves mid-flight and loaded artwork (1 request total)
+        {
+            KConfigGroup globalPrefs(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("DisplayPreferences"));
+            globalPrefs.writeEntry(QStringLiteral("AutoLoadArtwork"), true);
+            globalPrefs.sync();
+
+            ProviderPresentationWidget host;
+            ManualArtworkNam nam;
+            host.structuredModel()->setNetworkAccessManager(&nam);
+
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), true);
+            QCOMPARE(nam.requests, 1);
+            QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("loading"));
+            QPointer<ManualArtworkReply> firstReply = nam.replies.last();
+
+            // Mid-flight toggle to Generic and back to QML must NOT abort or restart the request
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), false);
+            QVERIFY(firstReply && !firstReply->aborted);
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), true);
+            QCOMPARE(nam.requests, 1);
+            QVERIFY(firstReply && !firstReply->aborted);
+
+            // Completing the single request transitions to loaded
+            firstReply->finishWithPng(png);
+            QTRY_COMPARE(host.structuredModel()->artworkState(), QStringLiteral("loaded"));
+            const QString loadedSource = host.structuredModel()->artworkSource();
+            QVERIFY(!loadedSource.isEmpty());
+
+            // Loaded toggle QML -> Generic -> QML must NOT refetch
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), false);
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), true);
+            QCOMPARE(nam.requests, 1);
+            QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("loaded"));
+            QCOMPARE(host.structuredModel()->artworkSource(), loadedSource);
+
+            // Switching to a different result starts a new fetch and aborts any obsolete in-flight reply
+            host.setResult(QStringLiteral("anilist"), ani2, {}, {}, QStringLiteral("AniList"), true);
+            QCOMPARE(nam.requests, 2);
+            QPointer<ManualArtworkReply> secondReply = nam.replies.last();
+            QVERIFY(secondReply && !secondReply->aborted);
+
+            // Switching to a different generic-only result aborts the obsolete in-flight request
+            SearchResult wiki;
+            wiki.id = QStringLiteral("w1");
+            wiki.title = QStringLiteral("Wiki Article");
+            host.setResult(QStringLiteral("wikipedia"), wiki, {}, {}, QStringLiteral("Wikipedia"), true);
+            QVERIFY(!secondReply || secondReply->aborted);
+        }
+
+        // 2. SearchTab & ResultDetailWindow: switching QML <-> Generic keeps 1 artwork request and 1 search call
+        {
+            SearchTab tab(QStringLiteral("Anime One"));
+            auto *host = tab.findChild<ProviderPresentationWidget *>(QStringLiteral("structuredPresentationHost"));
+            auto *tree = tab.findChild<QTreeWidget *>(QStringLiteral("resultsTree"));
+            auto *switchBtn = tab.findChild<QPushButton *>(QStringLiteral("presentationSwitchButton"));
+            QVERIFY(host && tree && switchBtn);
+            ManualArtworkNam nam;
+            host->structuredModel()->setNetworkAccessManager(&nam);
+
+            auto *provider = new CountingProvider(QStringLiteral("anilist"), QStringLiteral("AniList"), &tab);
+            tab.startProvider(provider);
+            tab.addResults(QStringLiteral("AniList"), {ani1}, QStringLiteral("anilist"));
+            SearchResult wiki;
+            wiki.id = QStringLiteral("wiki-1");
+            wiki.title = QStringLiteral("Generic Wiki");
+            tab.addResults(QStringLiteral("Wikipedia"), {wiki}, QStringLiteral("wikipedia"));
+
+            auto *aniItem = [&]() -> QTreeWidgetItem * {
+                for (int g = 0; g < tree->topLevelItemCount(); ++g) {
+                    auto *grp = tree->topLevelItem(g);
+                    for (int i = 0; i < grp->childCount(); ++i)
+                        if (grp->child(i)->data(0, Qt::UserRole).value<SearchResult>().id == QLatin1String("101"))
+                            return grp->child(i);
+                }
+                return nullptr;
+            }();
+            auto *wikiItem = [&]() -> QTreeWidgetItem * {
+                for (int g = 0; g < tree->topLevelItemCount(); ++g) {
+                    auto *grp = tree->topLevelItem(g);
+                    for (int i = 0; i < grp->childCount(); ++i)
+                        if (grp->child(i)->data(0, Qt::UserRole).value<SearchResult>().id == QLatin1String("wiki-1"))
+                            return grp->child(i);
+                }
+                return nullptr;
+            }();
+            QVERIFY(aniItem && wikiItem);
+
+            tree->setCurrentItem(aniItem);
+            emit tree->itemClicked(aniItem, 0);
+            QCOMPARE(provider->searchCalls, 1);
+
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+            QCOMPARE(nam.requests, 1);
+
+            // Toggle Generic -> QML mid-flight: no abort, no duplicate request, no duplicate search
+            QPointer<ManualArtworkReply> tabReply = nam.replies.last();
+            switchBtn->click();
+            QVERIFY(tabReply && !tabReply->aborted);
+            switchBtn->click();
+            QCOMPARE(nam.requests, 1);
+            QCOMPARE(provider->searchCalls, 1);
+            tabReply->finishWithPng(png);
+            QTRY_COMPARE(host->structuredModel()->artworkState(), QStringLiteral("loaded"));
+
+            // Toggle Generic -> QML after load: still 1 request
+            switchBtn->click();
+            switchBtn->click();
+            QCOMPARE(nam.requests, 1);
+            QCOMPARE(provider->searchCalls, 1);
+            QCOMPARE(host->structuredModel()->artworkState(), QStringLiteral("loaded"));
+
+            // Switching to a different generic-only result cancels any in-flight artwork request
+            tree->setCurrentItem(wikiItem);
+            emit tree->itemClicked(wikiItem, 0);
+            QCOMPARE(host->structuredModel()->artworkState(), QStringLiteral("loaded")); // already finished; no new fetch
+            QCOMPARE(nam.requests, 1);
+#else
+            QCOMPARE(nam.requests, 0);
+            tree->setCurrentItem(wikiItem);
+            emit tree->itemClicked(wikiItem, 0);
+            QCOMPARE(nam.requests, 0);
+            QCOMPARE(provider->searchCalls, 1);
+#endif
+        }
+
+        // 3. ResultDetailWindow toggle preserves loaded artwork
+        {
+            ResultDetailWindow win(ani1, QStringLiteral("AniList"), {}, {}, nullptr, QStringLiteral("anilist"), true);
+            auto *host = win.findChild<ProviderPresentationWidget *>(QStringLiteral("detailWindowSummaryStack"));
+            auto *switchBtn = win.findChild<QPushButton *>(QStringLiteral("presentationSwitchButton"));
+            QVERIFY(host && switchBtn);
+            ManualArtworkNam nam;
+            host->structuredModel()->setNetworkAccessManager(&nam);
+#ifdef KLOOKUP_HAS_QML_MANGABAKA
+            host->structuredModel()->loadArtwork();
+            QCOMPARE(nam.requests, 1);
+            nam.replies.last()->finishWithPng(png);
+            QTRY_COMPARE(host->structuredModel()->artworkState(), QStringLiteral("loaded"));
+            switchBtn->click();
+            switchBtn->click();
+            QCOMPARE(nam.requests, 1);
+            QCOMPARE(host->structuredModel()->artworkState(), QStringLiteral("loaded"));
+#else
+            QVERIFY(!host->isUsingQml());
+            QCOMPARE(nam.requests, 0);
+#endif
+        }
+
+        // 4. Click-to-load mode: 0 requests initially, 1 after explicit load, still 1 after toggling
+        {
+            KConfigGroup globalPrefs(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("DisplayPreferences"));
+            globalPrefs.writeEntry(QStringLiteral("AutoLoadArtwork"), false);
+            globalPrefs.deleteEntry(QStringLiteral("ArtworkPolicy"));
+            globalPrefs.sync();
+
+            ProviderPresentationWidget host;
+            ManualArtworkNam nam;
+            host.structuredModel()->setNetworkAccessManager(&nam);
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), true);
+            QCOMPARE(nam.requests, 0);
+            QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("hidden"));
+
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), false);
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), true);
+            QCOMPARE(nam.requests, 0);
+
+            host.structuredModel()->loadArtwork();
+            QCOMPARE(nam.requests, 1);
+            nam.replies.last()->finishWithPng(png);
+            QTRY_COMPARE(host.structuredModel()->artworkState(), QStringLiteral("loaded"));
+
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), false);
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), true);
+            QCOMPARE(nam.requests, 1);
+            QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("loaded"));
+        }
+
+        // 5. Disabled artwork policy globally and per-provider override precedence
+        {
+            auto cfg = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
+            KConfigGroup globalPrefs(cfg, QStringLiteral("DisplayPreferences"));
+            globalPrefs.writeEntry(QStringLiteral("AutoLoadArtwork"), true);
+            globalPrefs.sync();
+
+            KConfigGroup anilistPrefs(cfg, QStringLiteral("DisplayPreferences-anilist"));
+            anilistPrefs.writeEntry(QStringLiteral("ArtworkPolicy"), QStringLiteral("never"));
+            anilistPrefs.sync();
+
+            ProviderPresentationWidget host;
+            ManualArtworkNam nam;
+            host.structuredModel()->setNetworkAccessManager(&nam);
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), true);
+            QCOMPARE(nam.requests, 0);
+            QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("none"));
+            host.structuredModel()->loadArtwork();
+            QCOMPARE(nam.requests, 0);
+
+            // Global never, per-provider click override allows explicit click-to-load without auto-load
+            globalPrefs.writeEntry(QStringLiteral("ArtworkPolicy"), QStringLiteral("never"));
+            globalPrefs.sync();
+            anilistPrefs.writeEntry(QStringLiteral("ArtworkPolicy"), QStringLiteral("click"));
+            anilistPrefs.sync();
+            host.setResult(QStringLiteral("anilist"), ani1, {}, {}, QStringLiteral("AniList"), true);
+            QCOMPARE(nam.requests, 0);
+            QCOMPARE(host.structuredModel()->artworkState(), QStringLiteral("hidden"));
+            host.structuredModel()->loadArtwork();
+            QCOMPARE(nam.requests, 1);
+            nam.replies.last()->finishWithPng(png);
+            QTRY_COMPARE(host.structuredModel()->artworkState(), QStringLiteral("loaded"));
+        }
+
+        // 6. MangaBaka model preserves mid-flight & loaded cover and respects disabled policy
+        {
+            auto cfg = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
+            KConfigGroup mbPrefs(cfg, QStringLiteral("DisplayPreferences-mangabaka"));
+            mbPrefs.writeEntry(QStringLiteral("AutoLoadArtwork"), true);
+            mbPrefs.deleteEntry(QStringLiteral("ArtworkPolicy"));
+            mbPrefs.sync();
+
+            SearchResult mb1;
+            mb1.id = QStringLiteral("1995");
+            mb1.title = QStringLiteral("Frieren");
+            mb1.additionalData.insert(QStringLiteral("mangabaka_v2"), QVariantMap{
+                {QStringLiteral("id"), 1995},
+                {QStringLiteral("title"), QStringLiteral("Frieren")},
+                {QStringLiteral("cover_url"), QStringLiteral("https://cdn.mangabaka.dev/cover-1995.png")},
+            });
+
+            SearchResult mb2 = mb1;
+            mb2.id = QStringLiteral("2000");
+            mb2.additionalData.insert(QStringLiteral("mangabaka_v2"), QVariantMap{
+                {QStringLiteral("id"), 2000},
+                {QStringLiteral("title"), QStringLiteral("Other")},
+                {QStringLiteral("cover_url"), QStringLiteral("https://cdn.mangabaka.dev/cover-2000.png")},
+            });
+
+            MangaBakaExperimentalModel model;
+            ManualArtworkNam nam;
+            model.setNetworkAccessManager(&nam);
+            model.setResult(mb1, {}, {}, QStringLiteral("MangaBaka"));
+            QCOMPARE(nam.requests, 1);
+            QPointer<ManualArtworkReply> mbReply = nam.replies.last();
+            // Same result re-render preserves in-flight request
+            model.setResult(mb1, {}, {}, QStringLiteral("MangaBaka"));
+            QCOMPARE(nam.requests, 1);
+            QVERIFY(mbReply && !mbReply->aborted);
+            mbReply->finishWithPng(png);
+            QTRY_COMPARE(model.artworkState(), QStringLiteral("loaded"));
+            // Same result re-render preserves loaded artwork
+            model.setResult(mb1, {}, {}, QStringLiteral("MangaBaka"));
+            QCOMPARE(nam.requests, 1);
+            QCOMPARE(model.artworkState(), QStringLiteral("loaded"));
+            // Different result starts new fetch and cancels obsolete request
+            model.setResult(mb2, {}, {}, QStringLiteral("MangaBaka"));
+            QCOMPARE(nam.requests, 2);
+            QPointer<ManualArtworkReply> mbReply2 = nam.replies.last();
+            model.abortArtworkIfDifferentResult(QStringLiteral("9999"));
+            QVERIFY(!mbReply2 || mbReply2->aborted);
+
+            // Disabled policy blocks MangaBaka auto-load and explicit loadArtwork()
+            mbPrefs.writeEntry(QStringLiteral("ArtworkPolicy"), QStringLiteral("never"));
+            mbPrefs.sync();
+            model.setResult(mb1, {}, {}, QStringLiteral("MangaBaka"));
+            QCOMPARE(model.artworkState(), QStringLiteral("none"));
+            QCOMPARE(nam.requests, 2);
+            model.loadArtwork();
+            QCOMPARE(model.artworkState(), QStringLiteral("none"));
+            QCOMPARE(nam.requests, 2);
+        }
+
+        // 7. Provider enablement defaults remain intact (CheapShark, DuckDuckGo, LocalDocs disabled)
+        QVERIFY(ProviderDefaults::enabled(QStringLiteral("mangabaka")));
+        QVERIFY(!ProviderDefaults::enabled(QStringLiteral("cheapshark")));
+        QVERIFY(!ProviderDefaults::enabled(QStringLiteral("duckduckgo")));
+        QVERIFY(!ProviderDefaults::enabled(QStringLiteral("localdocs")));
+        QCOMPARE(PresentationRegistry::findById(QStringLiteral("mangabaka"))->tier, PresentationTier::ProductionDefault);
+        for (const QString &expId : {QStringLiteral("mangadex"), QStringLiteral("mangaupdates"),
+                                     QStringLiteral("myanimelist"), QStringLiteral("anilist"),
+                                     QStringLiteral("themoviedb"), QStringLiteral("omdb"),
+                                     QStringLiteral("tvmaze"), QStringLiteral("openlibrary"),
+                                     QStringLiteral("github"), QStringLiteral("spotify"),
+                                     QStringLiteral("cheapshark"), QStringLiteral("lyrics_ovh")}) {
+            const auto *spec = PresentationRegistry::findById(expId);
+            QVERIFY2(spec != nullptr, qPrintable(expId));
+            QCOMPARE(spec->tier, PresentationTier::Experimental);
         }
     }
 };

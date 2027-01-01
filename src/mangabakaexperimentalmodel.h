@@ -124,9 +124,14 @@ public:
     void clear();
     void setPalette(const QPalette &palette);
     void setNetworkAccessManager(QNetworkAccessManager *nam);
+    void abortArtworkIfDifferentResult(const QString &resultId);
 
     static bool isExperimentalResult(const QString &providerId, const SearchResult &result);
     static DisplayPreferences loadEffectivePreferences(const QString &providerId);
+    // Presentation settings edit only this preference; an empty value inherits the
+    // global/built-in tag threshold without clearing other provider preferences.
+    static QString defaultTagWeightOverride();
+    static void setDefaultTagWeightOverride(const QString &value);
     static void clearSessionOverrides();
 
     QString providerName() const { return m_providerName; }

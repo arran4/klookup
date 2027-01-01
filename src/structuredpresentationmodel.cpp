@@ -18,20 +18,35 @@ namespace
 constexpr int kMaxArtworkBytes = 4 * 1024 * 1024;
 constexpr int kMaxArtworkDimension = 2048;
 constexpr int kArtworkTimeoutMs = 15000;
+} // namespace
 
-bool globalAutoLoadArtwork(const QString &providerId)
+StructuredPresentationModel::ArtworkLoadPolicy StructuredPresentationModel::effectiveArtworkPolicy(const QString &providerId)
 {
     KSharedConfig::Ptr config = KSharedConfig::openConfig(QStringLiteral("klookuprc"));
-    bool autoLoad = KConfigGroup(config, QStringLiteral("DisplayPreferences"))
-                        .readEntry(QStringLiteral("AutoLoadArtwork"), false);
-    if (!providerId.isEmpty()) {
-        const KConfigGroup provGroup(config, QStringLiteral("DisplayPreferences-") + providerId);
-        if (provGroup.hasKey(QStringLiteral("AutoLoadArtwork")))
-            autoLoad = provGroup.readEntry(QStringLiteral("AutoLoadArtwork"), autoLoad);
-    }
-    return autoLoad;
+    auto parseGroup = [](const KConfigGroup &group, StructuredPresentationModel::ArtworkLoadPolicy fallback) {
+        if (group.hasKey(QStringLiteral("ArtworkPolicy"))) {
+            const QString mode = group.readEntry(QStringLiteral("ArtworkPolicy")).trimmed().toLower();
+            if (mode == QLatin1String("never") || mode == QLatin1String("disabled"))
+                return StructuredPresentationModel::ArtworkLoadPolicy::Disabled;
+            if (mode == QLatin1String("always") || mode == QLatin1String("auto"))
+                return StructuredPresentationModel::ArtworkLoadPolicy::AutoLoad;
+            if (mode == QLatin1String("click"))
+                return StructuredPresentationModel::ArtworkLoadPolicy::ClickToLoad;
+        }
+        if (group.hasKey(QStringLiteral("AutoLoadArtwork"))) {
+            return group.readEntry(QStringLiteral("AutoLoadArtwork"), false)
+                       ? StructuredPresentationModel::ArtworkLoadPolicy::AutoLoad
+                       : StructuredPresentationModel::ArtworkLoadPolicy::ClickToLoad;
+        }
+        return fallback;
+    };
+
+    auto policy = parseGroup(KConfigGroup(config, QStringLiteral("DisplayPreferences")),
+                             StructuredPresentationModel::ArtworkLoadPolicy::ClickToLoad);
+    if (!providerId.isEmpty())
+        policy = parseGroup(KConfigGroup(config, QStringLiteral("DisplayPreferences-") + providerId), policy);
+    return policy;
 }
-} // namespace
 
 StructuredPresentationModel::StructuredPresentationModel(QObject *parent)
     : QObject(parent)
@@ -54,8 +69,13 @@ void StructuredPresentationModel::setPalette(const QPalette &palette)
 void StructuredPresentationModel::setNetworkAccessManager(QNetworkAccessManager *nam)
 {
     if (nam && nam != m_nam) {
+        const bool wasLoading = (m_artworkReply != nullptr) || (m_artworkState == QLatin1String("loading"));
         abortArtworkReply();
         m_nam = nam;
+        if (wasLoading) {
+            m_artworkState = m_artworkUrl.isEmpty() ? QStringLiteral("none") : QStringLiteral("hidden");
+            emit artworkChanged();
+        }
     }
 }
 
@@ -68,6 +88,17 @@ void StructuredPresentationModel::abortArtworkReply()
         if (reply->isRunning())
             reply->abort();
         reply->deleteLater();
+    }
+}
+
+void StructuredPresentationModel::abortArtworkIfDifferentResult(const QString &providerId, const QString &resultId)
+{
+    if (m_providerId == providerId && m_result.id == resultId)
+        return;
+    if (m_artworkReply) {
+        abortArtworkReply();
+        m_artworkState = m_artworkUrl.isEmpty() ? QStringLiteral("none") : QStringLiteral("hidden");
+        emit artworkChanged();
     }
 }
 
@@ -102,7 +133,13 @@ void StructuredPresentationModel::setData(const QString &providerId,
                                           const QString &providerName,
                                           const QVariantMap &mappedViewData)
 {
-    abortArtworkReply();
+    const QUrl safeArt = Metadata::safeWebUrl(mappedViewData.value(QStringLiteral("artworkUrl")).toString());
+    const QString newArtworkUrl = (safeArt.scheme() == QLatin1String("https")) ? safeArt.toString() : QString();
+    const bool sameTarget = !m_providerId.isEmpty() && m_providerId == providerId &&
+                            !m_result.id.isEmpty() && m_result.id == result.id &&
+                            !newArtworkUrl.isEmpty() && m_artworkUrl == newArtworkUrl;
+    const ArtworkLoadPolicy policy = effectiveArtworkPolicy(providerId);
+
     m_providerId = providerId;
     m_providerName = providerName;
     m_result = result;
@@ -139,22 +176,50 @@ void StructuredPresentationModel::setData(const QString &providerId,
     if (m_attribution.isEmpty() && !metadata.attribution.isEmpty())
         m_attribution = metadata.attribution.join(QStringLiteral(" · "));
 
-    const QUrl safeArt = Metadata::safeWebUrl(mappedViewData.value(QStringLiteral("artworkUrl")).toString());
-    m_artworkUrl = (safeArt.scheme() == QLatin1String("https")) ? safeArt.toString() : QString();
-    m_artworkSource.clear();
-    m_artworkError.clear();
-    m_artworkState = m_artworkUrl.isEmpty() ? QStringLiteral("none") : QStringLiteral("hidden");
+    bool shouldAutoLoad = false;
+    if (policy == ArtworkLoadPolicy::Disabled) {
+        abortArtworkReply();
+        m_artworkUrl = newArtworkUrl;
+        m_artworkSource.clear();
+        m_artworkError.clear();
+        m_artworkState = QStringLiteral("none");
+    } else if (sameTarget) {
+        // Preserve loaded, in-flight loading, or error artwork state for an unchanged result
+        // so toggling Generic <-> QML never triggers redundant downloads or cancels active fetches.
+        if (m_artworkState == QLatin1String("none"))
+            m_artworkState = QStringLiteral("hidden");
+        if (m_artworkState == QLatin1String("hidden") && policy == ArtworkLoadPolicy::AutoLoad)
+            shouldAutoLoad = true;
+    } else {
+        abortArtworkReply();
+        m_artworkUrl = newArtworkUrl;
+        m_artworkSource.clear();
+        m_artworkError.clear();
+        m_artworkState = m_artworkUrl.isEmpty() ? QStringLiteral("none") : QStringLiteral("hidden");
+        if (!m_artworkUrl.isEmpty() && policy == ArtworkLoadPolicy::AutoLoad)
+            shouldAutoLoad = true;
+    }
 
     emit dataChanged();
     emit artworkChanged();
 
-    if (!m_artworkUrl.isEmpty() && globalAutoLoadArtwork(m_providerId))
+    if (shouldAutoLoad)
         loadArtwork();
 }
 
 void StructuredPresentationModel::loadArtwork()
 {
     if (m_artworkUrl.isEmpty() || !m_nam)
+        return;
+    if (effectiveArtworkPolicy(m_providerId) == ArtworkLoadPolicy::Disabled) {
+        abortArtworkReply();
+        m_artworkSource.clear();
+        m_artworkError.clear();
+        m_artworkState = QStringLiteral("none");
+        emit artworkChanged();
+        return;
+    }
+    if (m_artworkState == QLatin1String("loading") && m_artworkReply)
         return;
     const QUrl url = Metadata::safeWebUrl(m_artworkUrl);
     if (url.isEmpty() || url.scheme() != QLatin1String("https")) {

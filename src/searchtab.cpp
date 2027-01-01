@@ -1129,13 +1129,19 @@ void SearchTab::renderResult(QTreeWidgetItem *item)
     const bool useQml = spec && PresentationPolicy::effectiveUseQml(providerId, spec->tier, sessionOverride);
 
     if (spec && spec->usesDedicatedMangaBakaHost && useQml && m_mangaBakaExperimentalView && m_summaryStack) {
+        if (m_structuredPresentationView)
+            m_structuredPresentationView->structuredModel()->abortArtworkIfDifferentResult(providerId, res.id);
         m_mangaBakaExperimentalView->setResult(res, metadata, content, providerName);
         m_summaryStack->setCurrentWidget(m_mangaBakaExperimentalView);
     } else if (spec && spec->usesDedicatedMangaBakaHost && !PresentationPolicy::isQmlCompiledIn() &&
                m_mangaBakaExperimentalView && m_summaryStack) {
+        if (m_structuredPresentationView)
+            m_structuredPresentationView->structuredModel()->abortArtworkIfDifferentResult(providerId, res.id);
         m_mangaBakaExperimentalView->setResult(res, metadata, content, providerName);
         m_summaryStack->setCurrentWidget(m_mangaBakaExperimentalView);
     } else if (spec && !spec->usesDedicatedMangaBakaHost && useQml && m_structuredPresentationView && m_summaryStack) {
+        if (m_mangaBakaExperimentalView)
+            m_mangaBakaExperimentalView->model()->abortArtworkIfDifferentResult(res.id);
         m_structuredPresentationView->setResult(providerId, res, metadata, content, providerName, true);
         if (m_structuredPresentationView->isUsingQml()) {
             m_summaryStack->setCurrentWidget(m_structuredPresentationView);
@@ -1144,6 +1150,10 @@ void SearchTab::renderResult(QTreeWidgetItem *item)
             m_detailsView->setHtml(Content::renderResultHtml(res, content, providerName) + Metadata::renderMetadataHtml(metadata));
         }
     } else {
+        if (m_structuredPresentationView)
+            m_structuredPresentationView->structuredModel()->abortArtworkIfDifferentResult(providerId, res.id);
+        if (m_mangaBakaExperimentalView)
+            m_mangaBakaExperimentalView->model()->abortArtworkIfDifferentResult(res.id);
         if (m_summaryStack)
             m_summaryStack->setCurrentWidget(m_detailsView);
         m_detailsView->setHtml(Content::renderResultHtml(res, content, providerName) + Metadata::renderMetadataHtml(metadata));

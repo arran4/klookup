@@ -47,6 +47,12 @@ class StructuredPresentationModel : public QObject
     Q_PROPERTY(QString colorMid READ colorMid NOTIFY themeChanged)
 
 public:
+    enum class ArtworkLoadPolicy {
+        ClickToLoad,
+        AutoLoad,
+        Disabled,
+    };
+
     explicit StructuredPresentationModel(QObject *parent = nullptr);
     ~StructuredPresentationModel() override;
 
@@ -59,6 +65,8 @@ public:
     void clear();
     void setPalette(const QPalette &palette);
     void setNetworkAccessManager(QNetworkAccessManager *nam);
+    void abortArtworkIfDifferentResult(const QString &providerId, const QString &resultId);
+    static ArtworkLoadPolicy effectiveArtworkPolicy(const QString &providerId);
 
     QString providerId() const { return m_providerId; }
     QString providerName() const { return m_providerName; }

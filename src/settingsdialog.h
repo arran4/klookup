@@ -107,6 +107,8 @@ private:
     QCheckBox *m_autostartCheck;
     QCheckBox *m_enableExperimentalPresentations = nullptr;
     QComboBox *m_providerPresentationMode = nullptr;
+    QComboBox *m_mangaBakaTagWeightDefault = nullptr;
+    QString m_mangaBakaTagWeightInitial;
     QComboBox *m_packagePresentationMode = nullptr;
     QMap<QString, QString> m_presentationDrafts;
     std::unique_ptr<AutostartManager> m_autostartManager;

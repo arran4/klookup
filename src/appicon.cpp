@@ -26,7 +26,12 @@ QIcon trayIconForPalette(const QPalette &palette)
     // with the panel's currentColor. Keep the palette-coloured foreground,
     // but provide a contrasting keyline so either panel scheme is legible.
     applicationIcon(); // register the statically linked Qt resources
-    const QIcon symbolic(QStringLiteral(":/icons/org.kde.klookup-symbolic.svg"));
+    // The raster alpha mask is generated from the installed symbolic SVG.
+    // Do not depend on Qt's optional SVG icon-engine plugin being available:
+    // the full-colour launcher fallback cannot be recoloured into this shape.
+    const QImage symbolic(QStringLiteral(":/icons/org.kde.klookup-symbolic.png"));
+    if (symbolic.isNull())
+        return QIcon(QStringLiteral(":/icons/org.kde.klookup.png"));
     const QColor ink = palette.color(QPalette::Active, QPalette::WindowText);
     const int luminance = qGray(ink.rgb());
     const QColor outline = luminance < 128 ? QColor(Qt::white) : QColor(Qt::black);
@@ -35,16 +40,15 @@ QIcon trayIconForPalette(const QPalette &palette)
     for (const int size : {16, 22, 24, 32, 48, 64, 96}) {
         const int stroke = std::max(1, size / 24);
         const int contentSize = size - 2 * stroke;
-        const QPixmap source = symbolic.pixmap(contentSize, contentSize);
-        if (source.isNull())
-            continue;
+        const QImage source = symbolic.scaled(contentSize, contentSize,
+            Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 
         // Leave room for the keyline even along the magnifier's handle.
         QImage mask(size, size, QImage::Format_ARGB32);
         mask.fill(Qt::transparent);
         {
             QPainter painter(&mask);
-            painter.drawPixmap(QRect(stroke, stroke, contentSize, contentSize), source);
+            painter.drawImage(stroke, stroke, source);
         }
 
         QImage background(size, size, QImage::Format_ARGB32);
@@ -72,9 +76,5 @@ QIcon trayIconForPalette(const QPalette &palette)
         trayIcon.addPixmap(QPixmap::fromImage(background), QIcon::Normal, QIcon::Off);
     }
 
-    // Without an SVG renderer, keep the original two-tone branded tile rather
-    // than recolouring its opaque silhouette into an anonymous square.
-    return trayIcon.isNull()
-        ? QIcon(QStringLiteral(":/icons/org.kde.klookup.png"))
-        : trayIcon;
+    return trayIcon;
 }

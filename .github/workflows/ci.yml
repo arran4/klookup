@@ -296,7 +296,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install MkDocs
-        run: python -m pip install 'mkdocs==1.6.1'
+        run: python -m pip install -r docs/requirements.txt
       - name: Validate and build site
         run: mkdocs build --strict
       - name: Upload requested documentation preview

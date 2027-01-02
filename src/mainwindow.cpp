@@ -11,6 +11,7 @@
 #include "jsprovider.h"
 #include "providerapiv1.h"
 #include <QTabBar>
+#include <QToolBar>
 #include <KShortcutsDialog>
 #include <QMessageBox>
 #include <QTimer>
@@ -110,6 +111,7 @@ MainWindow::MainWindow(QWidget *parent)
 #endif
 
     setupActions();
+    setupLookupToolbar();
     setupTrayIcon();
 
     // Perform config migration before plugins are loaded so provider states are restored properly
@@ -206,6 +208,8 @@ MainWindow::MainWindow(QWidget *parent)
     setupGUI();
     actionCollection()->readSettings();
     loadSettings();
+    KConfigGroup uiGroup(config, QStringLiteral("Interface"));
+    m_lookupToolbar->setVisible(uiGroup.readEntry("ShowLookupToolbar", false));
     m_clipboardReady = true;
 }
 
@@ -248,6 +252,7 @@ void MainWindow::setupActions()
 
     m_pauseAutoLookupAction = actionCollection()->addAction(QStringLiteral("pause_auto_lookup"));
     m_pauseAutoLookupAction->setText(i18n("Pause Automatic Lookup"));
+    m_pauseAutoLookupAction->setIcon(QIcon::fromTheme(QStringLiteral("media-playback-pause")));
     m_pauseAutoLookupAction->setCheckable(true);
     m_pauseAutoLookupAction->setChecked(false);
     connect(m_pauseAutoLookupAction, &QAction::toggled, this, &MainWindow::setAutoLookupPaused);
@@ -317,6 +322,33 @@ void MainWindow::setupActions()
             popOutSearchTab(tab);
     });
     KStandardAction::quit(qApp, &QCoreApplication::quit, actionCollection());
+}
+
+void MainWindow::setupLookupToolbar()
+{
+    // A compact optional strip. Use exactly the same actions as the menu;
+    // pressing a toolbar button must not introduce a separate privacy state.
+    m_lookupToolbar = new QToolBar(i18n("Lookup Toolbar"), this);
+    m_lookupToolbar->setObjectName(QStringLiteral("lookupToolbar"));
+    m_lookupToolbar->setMovable(false);
+    m_lookupToolbar->setFloatable(false);
+    m_lookupToolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    addToolBar(Qt::TopToolBarArea, m_lookupToolbar);
+    m_lookupToolbar->addAction(actionCollection()->action(QStringLiteral("search_clipboard")));
+    m_lookupToolbar->addAction(m_pauseAutoLookupAction);
+    m_lookupToolbar->addAction(m_temporaryAutoLookupAction);
+    m_lookupToolbar->hide();
+
+    auto *visibility = m_lookupToolbar->toggleViewAction();
+    visibility->setText(i18n("Show Lookup Toolbar"));
+    actionCollection()->addAction(QStringLiteral("show_lookup_toolbar"), visibility);
+    // Use triggered, not visibilityChanged/toggled. Hiding or closing the
+    // containing window is not a preference change.
+    connect(visibility, &QAction::triggered, this, [](bool visible) {
+        KConfigGroup group(KSharedConfig::openConfig(QStringLiteral("klookuprc")), QStringLiteral("Interface"));
+        group.writeEntry("ShowLookupToolbar", visible);
+        group.sync();
+    });
 }
 
 void MainWindow::closeSearchTab(int index)

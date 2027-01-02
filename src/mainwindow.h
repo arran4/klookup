@@ -23,6 +23,7 @@ class SearchTab;
 class QNetworkAccessManager;
 class QTimer;
 class QAction;
+class QToolBar;
 
 class MainWindow : public KXmlGuiWindow
 {
@@ -105,6 +106,7 @@ private:
     void saveSettings();
     void setupActions();
     void setupTrayIcon();
+    void setupLookupToolbar();
     void closeSearchTab(int index);
     bool hasVisibleKLookupWindow() const;
     void handleClipboardEvent(ClipboardPolicy::Event event);
@@ -136,6 +138,7 @@ private:
     QString m_lastCapturedClipboardText;
     QString m_pendingAutoLookupText;
     QTimer *m_autoLookupDebounceTimer = nullptr;
+    QToolBar *m_lookupToolbar = nullptr;
     QAction *m_pauseAutoLookupAction = nullptr;
     QAction *m_temporaryAutoLookupAction = nullptr;
     bool m_temporaryAutoLookup = false;
